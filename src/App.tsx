@@ -32,6 +32,7 @@ export function App() {
     toastMessage,
     isSyncing,
     driveFolderLinks,
+    driveExternalUpdates,
   } = store;
 
   useEffect(() => {
@@ -84,6 +85,8 @@ export function App() {
             const first = state.sync.conflicts[0];
             if (first) store.setActiveConflictId(first.id);
           }}
+          onUseTodayDate={store.useTodayDate}
+          onRefreshFromDrive={store.refreshFromDrive}
         />
 
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-5 pb-28 sm:px-6 lg:pb-16">
@@ -94,12 +97,17 @@ export function App() {
           {activeTab === 'cockpit' && (
             <CockpitView
               state={state}
+              isSyncing={isSyncing}
+              driveExternalUpdates={driveExternalUpdates}
               onNavigate={store.setActiveTab}
               onSetLessonStatus={store.setLessonStatus}
               onApproveProposal={store.approveProposal}
               onDismissProposal={store.dismissProposal}
               onTriggerWeekClose={store.triggerWeekClose}
               onOpenSubstitution={() => store.setSubstitutionOpen(true)}
+              onUseTodayDate={store.useTodayDate}
+              onRefreshFromDrive={store.refreshFromDrive}
+              onDismissDriveUpdates={store.dismissDriveExternalUpdates}
               onShowToast={store.showToast}
             />
           )}
@@ -204,11 +212,13 @@ export function App() {
               driveFolderLinks={driveFolderLinks}
               onSetDriveConfig={store.setDriveConfig}
               onConnectDrive={store.connectAndDiscoverDrive}
+              onRefreshFromDrive={store.refreshFromDrive}
               onFlushQueue={store.flushOfflineQueue}
               onToggleSimulateOffline={store.toggleSimulateOffline}
               onSimulateConflict={store.simulateDemoConflict}
               onOpenConflict={(id) => store.setActiveConflictId(id)}
               onSetDemoDate={store.setActiveDemoDate}
+              onUseTodayDate={store.useTodayDate}
               onSetExportAdapter={store.setExportAdapter}
               onToggleNathin={store.toggleNathin}
               onToggleSound={store.toggleSound}
@@ -249,6 +259,7 @@ export function App() {
         onClose={() => store.setDebriefOpen(false)}
         onConfirmDebrief={store.submitDebrief}
         onQuickToggleLesson={store.setLessonStatus}
+        onShowToast={store.showToast}
       />
 
       <SubstitutionModal

@@ -61,6 +61,8 @@ export function createDemoState(): CockpitState {
       currentWeekNumber: 48,
       currentQuarter: 'Q2',
       activeDemoDate: '2026-11-26', // Donnerstag, KW 48 -> Nächster Schultag: Fr, 27.11.2026
+      useRealDate: false,
+      geminiDebriefUrl: 'https://gemini.google.com/app',
       mode: 'demo',
       rootFolderId: envRootId,
       googleClientId: envClientId,

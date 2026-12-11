@@ -2,8 +2,10 @@ import { create } from 'zustand';
 import type {
   AutomationMode,
   AutomationRuleId,
+  CockpitMeta,
   CockpitState,
   CustomAutomationRule,
+  ExternalDriveUpdate,
   LessonStatus,
   NavTabId,
   OfflineQueueItem,
@@ -46,11 +48,19 @@ import {
 } from '../services/drive/googleAuth';
 import { discoverDriveWorkspace } from '../services/drive/driveDiscovery';
 import {
+  detectExternalDriveChanges,
   flushLiveSyncQueue,
+  loadCockpitStateFromDrive,
   resolveConflictWithCopy,
   syncWochenblattToGoogleDoc,
 } from '../services/drive/driveSync';
 import { syncGradesToSheet } from '../services/drive/sheetsSync';
+import {
+  formatSwissLongDate,
+  getIsoWeekNumber,
+  getQuarterForWeek,
+  getTodayIsoDate,
+} from '../utils/swissDate';
 
 interface UiSlice {
   hydrated: boolean;
@@ -65,6 +75,7 @@ interface UiSlice {
   planungFolderId?: string;
   wochenblattFolderId?: string;
   driveFolderLinks: Record<string, string>;
+  driveExternalUpdates: ExternalDriveUpdate[];
 }
 
 interface CockpitStore extends UiSlice {
@@ -82,11 +93,13 @@ interface CockpitStore extends UiSlice {
   toggleSound: () => void;
   toggleNathin: () => void;
   setActiveDemoDate: (date: string) => void;
+  useTodayDate: () => void;
   setExportAdapter: (adapter: 'google_docs' | 'docx_fallback') => void;
   setDriveConfig: (config: {
     mode?: 'demo' | 'live';
     rootFolderId?: string;
     googleClientId?: string;
+    geminiDebriefUrl?: string;
   }) => void;
   toggleSimulateOffline: () => void;
   setBrowserOnline: (online: boolean) => void;
@@ -168,6 +181,8 @@ interface CockpitStore extends UiSlice {
 
   // Drive Live-Sync & Konfliktschutz
   connectAndDiscoverDrive: () => Promise<void>;
+  refreshFromDrive: () => Promise<void>;
+  dismissDriveExternalUpdates: () => void;
   syncWochenblattToDrive: (weekNumber: number) => Promise<void>;
   flushOfflineQueue: () => Promise<void>;
   simulateDemoConflict: () => void;
@@ -181,6 +196,64 @@ function applyDarkClass(dark: boolean) {
   if (typeof document !== 'undefined') {
     document.documentElement.classList.toggle('dark', dark);
   }
+}
+
+function applyDateToMeta(
+  meta: CockpitMeta,
+  isoDate: string,
+  useRealDate: boolean
+): CockpitMeta {
+  const kw = getIsoWeekNumber(isoDate);
+  const quarter = getQuarterForWeek(kw);
+  return {
+    ...meta,
+    activeDemoDate: isoDate,
+    currentWeekNumber: kw,
+    currentQuarter: quarter,
+    useRealDate,
+  };
+}
+
+function mergeRemoteCockpitState(
+  remote: Partial<CockpitState>,
+  localState: CockpitState,
+  defaults: CockpitState
+): CockpitState {
+  return {
+    ...defaults,
+    ...remote,
+    meta: {
+      ...defaults.meta,
+      ...(remote.meta || {}),
+      rootFolderId: localState.meta.rootFolderId || remote.meta?.rootFolderId || '',
+      googleClientId:
+        localState.meta.googleClientId || remote.meta?.googleClientId || '',
+      geminiDebriefUrl:
+        localState.meta.geminiDebriefUrl ||
+        remote.meta?.geminiDebriefUrl ||
+        defaults.meta.geminiDebriefUrl,
+      darkMode: localState.meta.darkMode,
+      soundEnabled: localState.meta.soundEnabled,
+      mode: 'live',
+    },
+    parentTalks: remote.parentTalks || localState.parentTalks || defaults.parentTalks,
+    sabinaHandovers:
+      remote.sabinaHandovers || localState.sabinaHandovers || defaults.sabinaHandovers,
+    gradeSheets: remote.gradeSheets || localState.gradeSheets || defaults.gradeSheets,
+    customRules: remote.customRules || localState.customRules || defaults.customRules,
+    ruleSettings: remote.ruleSettings || localState.ruleSettings || defaults.ruleSettings,
+    undoHistory: remote.undoHistory || localState.undoHistory || [],
+    sync: {
+      ...defaults.sync,
+      ...(remote.sync || {}),
+      offlineQueue: localState.sync.offlineQueue,
+      conflicts: localState.sync.conflicts,
+      fileRegistry: {
+        ...localState.sync.fileRegistry,
+        ...(remote.sync?.fileRegistry || {}),
+      },
+    },
+  };
 }
 
 function computeSyncStatus(state: CockpitState, browserOnline: boolean): SyncStatusType {
@@ -322,6 +395,7 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
     isSyncing: false,
     browserOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
     driveFolderLinks: {},
+    driveExternalUpdates: [],
 
     async hydrate() {
       const saved = await loadStateFromOfflineDb();
@@ -330,6 +404,10 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
         ? {
             ...defaults,
             ...saved,
+            meta: {
+              ...defaults.meta,
+              ...(saved.meta || {}),
+            },
             parentTalks: saved.parentTalks || defaults.parentTalks,
             sabinaHandovers: saved.sabinaHandovers || defaults.sabinaHandovers,
             gradeSheets: saved.gradeSheets || defaults.gradeSheets,
@@ -338,6 +416,13 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
             undoHistory: saved.undoHistory || [],
           }
         : defaults;
+
+      if (
+        (base.meta.mode === 'live' && base.meta.useRealDate !== false) ||
+        base.meta.useRealDate === true
+      ) {
+        base.meta = applyDateToMeta(base.meta, getTodayIsoDate(), true);
+      }
 
       const withRadar = runExam14DayRadarRule(base);
       const online = typeof navigator !== 'undefined' ? navigator.onLine : true;
@@ -412,13 +497,34 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
     },
 
     setActiveDemoDate(date) {
+      if (!date) return;
       persistAndSet((prev) =>
         runExam14DayRadarRule({
           ...prev,
-          meta: { ...prev.meta, activeDemoDate: date },
+          meta: applyDateToMeta(prev.meta, date, false),
         })
       );
-      get().showToast(`Aktives Datum umgestellt auf ${date}.`);
+      const kw = getIsoWeekNumber(date);
+      get().showToast(
+        `Aktives Datum umgestellt auf ${formatSwissLongDate(date)} (KW ${kw}).`
+      );
+    },
+
+    useTodayDate() {
+      const today = getTodayIsoDate();
+      const kw = getIsoWeekNumber(today);
+      persistAndSet((prev) =>
+        runExam14DayRadarRule({
+          ...prev,
+          meta: applyDateToMeta(prev.meta, today, true),
+        })
+      );
+      const wbs = get().state.wochenblaetter;
+      const studioWeek = wbs[kw + 1] ? kw + 1 : kw;
+      set({ studioWeekNumber: studioWeek });
+      get().showToast(
+        `Aktuelles Datum aktiv: ${formatSwissLongDate(today)} (KW ${kw}).`
+      );
     },
 
     setExportAdapter(exportAdapter) {
@@ -429,15 +535,26 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
     },
 
     setDriveConfig(config) {
-      persistAndSet((prev) => ({
-        ...prev,
-        meta: {
+      persistAndSet((prev) => {
+        let nextMeta: CockpitMeta = {
           ...prev.meta,
           mode: config.mode ?? prev.meta.mode,
           rootFolderId: config.rootFolderId ?? prev.meta.rootFolderId,
           googleClientId: config.googleClientId ?? prev.meta.googleClientId,
-        },
-      }));
+          geminiDebriefUrl: config.geminiDebriefUrl ?? prev.meta.geminiDebriefUrl,
+        };
+        if (
+          config.mode === 'live' &&
+          prev.meta.mode !== 'live' &&
+          prev.meta.useRealDate !== false
+        ) {
+          nextMeta = applyDateToMeta(nextMeta, getTodayIsoDate(), true);
+        }
+        return {
+          ...prev,
+          meta: nextMeta,
+        };
+      });
     },
 
     toggleSimulateOffline() {
@@ -1248,56 +1365,140 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
     },
 
     async connectAndDiscoverDrive() {
-      const { state } = get();
+      await get().refreshFromDrive();
+    },
+
+    async refreshFromDrive() {
+      const currentState = get().state;
+      const isInitialConnect = currentState.meta.mode !== 'live';
+      if (!currentState.meta.rootFolderId.trim()) {
+        get().showToast(
+          'Bitte zuerst die Google Drive Hauptordner-ID unter Drive & Einstellungen eintragen.'
+        );
+        return;
+      }
       set({ isSyncing: true });
       try {
         let token = getValidGoogleToken();
         if (!token) {
-          const res = await requestGoogleOAuthToken(state.meta.googleClientId);
+          const res = await requestGoogleOAuthToken(
+            currentState.meta.googleClientId
+          );
           token = res.accessToken;
         }
         const discovered = await discoverDriveWorkspace(
-          state.meta.rootFolderId,
+          currentState.meta.rootFolderId,
           token
         );
+
+        const latestLocal = get().state;
+        const externalChanges = detectExternalDriveChanges(
+          latestLocal.sync.fileRegistry,
+          discovered.fileRegistry
+        );
+
+        let remoteState: Partial<CockpitState> | null = null;
+        if (discovered.fileRegistry.cockpit_state?.fileId) {
+          try {
+            remoteState = await loadCockpitStateFromDrive(
+              discovered.fileRegistry.cockpit_state.fileId,
+              token
+            );
+          } catch {
+            remoteState = null;
+          }
+        }
+
+        let queueBlockedRemoteLoad = false;
         set((store) => {
-          const nextState: CockpitState = {
-            ...store.state,
-            meta: {
-              ...store.state.meta,
-              mode: 'live',
-            },
+          const local = store.state;
+          const defaults = createDemoState();
+          let baseState = local;
+
+          if (remoteState) {
+            const localTs = new Date(local.meta.lastUpdated || 0).getTime();
+            const remoteTs = new Date(remoteState.meta?.lastUpdated || 0).getTime();
+            const hasEmptyQueue = local.sync.offlineQueue.length === 0;
+            if (hasEmptyQueue && (!isInitialConnect || remoteTs > localTs)) {
+              baseState = mergeRemoteCockpitState(remoteState, local, defaults);
+            } else if (!hasEmptyQueue && remoteTs > localTs) {
+              queueBlockedRemoteLoad = true;
+            }
+          }
+
+          let nextMeta: CockpitMeta = {
+            ...baseState.meta,
+            mode: 'live',
+          };
+          if (nextMeta.useRealDate !== false) {
+            nextMeta = applyDateToMeta(nextMeta, getTodayIsoDate(), true);
+          }
+
+          const withRadar = runExam14DayRadarRule({
+            ...baseState,
+            meta: nextMeta,
             sync: {
-              ...store.state.sync,
+              ...baseState.sync,
               lastSyncedAt: new Date().toISOString(),
               fileRegistry: {
-                ...store.state.sync.fileRegistry,
+                ...baseState.sync.fileRegistry,
                 ...discovered.fileRegistry,
               },
             },
-          };
-          nextState.sync.status = computeSyncStatus(nextState, store.browserOnline);
-          saveStateToOfflineDb(nextState).catch(() => {});
+          });
+          withRadar.sync.status = computeSyncStatus(
+            withRadar,
+            store.browserOnline
+          );
+          saveStateToOfflineDb(withRadar).catch(() => {});
+
+          const nextWeek = withRadar.meta.currentWeekNumber + 1;
+          const studioWeek = withRadar.wochenblaetter[nextWeek]
+            ? nextWeek
+            : withRadar.meta.currentWeekNumber;
+
           return {
-            state: nextState,
+            state: withRadar,
             isSyncing: false,
+            studioWeekNumber: studioWeek,
             planungFolderId: discovered.planungFolderId,
             wochenblattFolderId: discovered.wochenblattFolderId,
             driveFolderLinks: discovered.folderLinks,
+            driveExternalUpdates: externalChanges,
           };
         });
+
         const count = Object.keys(discovered.fileRegistry).length;
-        get().showToast(
-          `Google Drive verbunden: ${count} Zieldatei(en) automatisch erkannt.`
-        );
+        const activeNow = get().state.meta;
+        if (queueBlockedRemoteLoad) {
+          get().showToast(
+            'In Drive liegt ein neuerer Stand, aber es gibt noch lokale Änderungen in der Queue. Bitte zuerst Queue synchronisieren.'
+          );
+        } else if (externalChanges.length > 0) {
+          get().showToast(
+            `Drive aktualisiert: ${externalChanges.length} geänderte Datei(en) erkannt (z. B. durch Gemini).`
+          );
+        } else if (isInitialConnect) {
+          get().showToast(
+            `Google Drive verbunden: ${count} Datei(en) · Stand ${formatSwissLongDate(activeNow.activeDemoDate)} (KW ${activeNow.currentWeekNumber}).`
+          );
+        } else {
+          get().showToast(
+            `Drive-Stand aktuell (${formatSwissLongDate(activeNow.activeDemoDate)} · KW ${activeNow.currentWeekNumber}).`
+          );
+        }
       } catch (err) {
         set({ isSyncing: false });
         get().showToast(
           err instanceof Error
             ? err.message
-            : 'Drive-Verbindung fehlgeschlagen.'
+            : 'Drive-Aktualisierung fehlgeschlagen.'
         );
       }
+    },
+
+    dismissDriveExternalUpdates() {
+      set({ driveExternalUpdates: [] });
     },
 
     async syncWochenblattToDrive(weekNumber) {

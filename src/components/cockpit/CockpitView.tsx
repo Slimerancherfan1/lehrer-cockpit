@@ -5,43 +5,69 @@ import {
   ArrowRight,
   Calendar,
   Check,
+  ExternalLink,
+  RefreshCw,
   Sparkles,
   X,
 } from 'lucide-react';
-import type { CockpitState, LessonStatus, NavTabId } from '../../types/cockpit';
+import type {
+  CockpitState,
+  ExternalDriveUpdate,
+  LessonStatus,
+  NavTabId,
+} from '../../types/cockpit';
 import { TIMETABLE_TEMPLATE } from '../../data/constants';
 import {
   diffDays,
   formatSwissDate,
+  formatSwissDateTime,
+  formatSwissLongDate,
+  getIsoWeekNumber,
   getNextSchoolDay,
+  getTodayIsoDate,
   isTaskOverdue,
 } from '../../utils/swissDate';
+import { getGeminiDebriefUrl } from '../../services/debrief/geminiBridge';
 import { evaluateExamStoffGarantie } from '../../services/automations/automationEngine';
 import { LessonCard } from './LessonCard';
 import { ProgressWidget } from './ProgressWidget';
 
 export function CockpitView({
   state,
+  isSyncing,
+  driveExternalUpdates,
   onNavigate,
   onSetLessonStatus,
   onApproveProposal,
   onDismissProposal,
   onTriggerWeekClose,
   onOpenSubstitution,
+  onUseTodayDate,
+  onRefreshFromDrive,
+  onDismissDriveUpdates,
   onShowToast,
 }: {
   state: CockpitState;
+  isSyncing: boolean;
+  driveExternalUpdates: ExternalDriveUpdate[];
   onNavigate: (tab: NavTabId) => void;
   onSetLessonStatus: (lessonId: string, status: LessonStatus) => void;
   onApproveProposal: (proposalId: string) => void;
   onDismissProposal: (proposalId: string) => void;
   onTriggerWeekClose: () => void;
   onOpenSubstitution: () => void;
+  onUseTodayDate: () => void;
+  onRefreshFromDrive: () => void;
+  onDismissDriveUpdates: () => void;
   onShowToast: (msg: string) => void;
 }) {
   const [showAllWeekLessons, setShowAllWeekLessons] = useState(false);
 
   const activeDate = state.meta.activeDemoDate;
+  const todayIso = getTodayIsoDate();
+  const isTodayActive = activeDate === todayIso;
+  const activeKw = getIsoWeekNumber(activeDate);
+  const geminiUrl = getGeminiDebriefUrl(state);
   const nextDay = getNextSchoolDay(activeDate);
 
   const nextDayLessons = state.lessons
@@ -93,8 +119,113 @@ export function CockpitView({
 
   const openPrintCount = state.printJobs.filter((j) => !j.done).length;
 
+  const linkedPlanningDocs = [
+    state.sync.fileRegistry.planungsstand,
+    state.sync.fileRegistry.grobplanung,
+    state.sync.fileRegistry.wochenblatt,
+  ].filter((d): d is NonNullable<typeof d> => Boolean(d?.webViewLink));
+
   return (
     <div className="space-y-6">
+      {/* Aktuelles Datum, Gemini Micro-Debrief & Drive Live-Stand */}
+      <section
+        aria-label="Aktuelles Datum und Schnellzugriffe"
+        className="paper-card flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3"
+      >
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Calendar className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+          <span className="font-display text-sm font-bold text-ink dark:text-white">
+            {isTodayActive ? 'Heute · ' : 'Aktives Datum · '}
+            {formatSwissLongDate(activeDate)}
+          </span>
+          <span className="rounded bg-stone-100 px-2 py-0.5 font-mono text-xs font-semibold text-stone-700 dark:bg-slate-800 dark:text-slate-300">
+            KW {activeKw} · {state.meta.currentQuarter}
+          </span>
+          {!isTodayActive && (
+            <>
+              <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900 dark:bg-amber-950/60 dark:text-amber-300">
+                Demo-Datum
+              </span>
+              <button
+                type="button"
+                onClick={onUseTodayDate}
+                className="rounded-lg bg-stone-900 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-stone-800 dark:bg-amber-500 dark:text-stone-950"
+              >
+                Auf Heute wechseln
+              </button>
+            </>
+          )}
+          {state.meta.mode === 'live' && state.sync.lastSyncedAt && (
+            <span className="text-[11px] text-stone-500 dark:text-slate-400">
+              Drive-Stand: {formatSwissDateTime(state.sync.lastSyncedAt)}
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href={geminiUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-900 transition hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>Gemini Micro-Debrief</span>
+            <ExternalLink className="h-3 w-3" />
+          </a>
+          {state.meta.mode === 'live' && (
+            <button
+              type="button"
+              onClick={onRefreshFromDrive}
+              disabled={isSyncing}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 transition hover:bg-stone-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+              <span>Drive aktualisieren</span>
+            </button>
+          )}
+        </div>
+      </section>
+
+      {/* Hinweis auf externe Änderungen in Google Drive (z. B. durch Gemini Tasks) */}
+      {driveExternalUpdates.length > 0 && (
+        <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-emerald-300 bg-emerald-50/80 px-4 py-3 text-xs text-emerald-950 dark:border-emerald-800/70 dark:bg-emerald-950/35 dark:text-emerald-100">
+          <div className="space-y-1">
+            <p className="font-bold">
+              Änderungen in Google Drive erkannt (z. B. durch Gemini Tasks):
+            </p>
+            <ul className="space-y-1">
+              {driveExternalUpdates.map((u) => (
+                <li key={u.key} className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono font-semibold">{u.name}</span>
+                  <span className="opacity-75">
+                    ({formatSwissDateTime(u.modifiedTime)})
+                  </span>
+                  {u.webViewLink && (
+                    <a
+                      href={u.webViewLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold underline"
+                    >
+                      Öffnen <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+          <button
+            type="button"
+            onClick={onDismissDriveUpdates}
+            aria-label="Drive-Hinweis ausblenden"
+            className="rounded-lg p-1 text-emerald-800 hover:bg-emerald-100 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       {/* Dringend-Leiste ganz oben */}
       <section aria-label="Dringend und Automations-Freigaben" className="space-y-3">
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
@@ -303,8 +434,33 @@ export function CockpitView({
 
         <div className="space-y-3">
           {nextDayLessons.length === 0 ? (
-            <div className="paper-card rounded-xl p-6 text-center text-sm text-stone-500 dark:text-slate-400">
-              Für {formatSwissDate(nextDay.date)} sind aktuell keine Lektionen erfasst.
+            <div className="paper-card space-y-3 rounded-xl p-6 text-center text-sm text-stone-500 dark:text-slate-400">
+              <p>
+                Für {formatSwissDate(nextDay.date)} (KW {nextDay.weekNumber}) sind im Cockpit noch keine Lektionen erfasst.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {linkedPlanningDocs.map((doc) => (
+                  <a
+                    key={doc.key}
+                    href={doc.webViewLink}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-paper px-3 py-1.5 text-xs font-semibold text-ink hover:bg-stone-200/70 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    <span>{doc.name}</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                ))}
+                <a
+                  href={geminiUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-900 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>Gemini Micro-Debrief öffnen</span>
+                </a>
+              </div>
             </div>
           ) : (
             nextDayLessons.map((lesson) => (

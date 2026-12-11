@@ -1,5 +1,10 @@
 import { DRIVE_NAMING_CONVENTIONS } from '../../data/constants';
-import type { CockpitState, DriveFileRecord, SyncConflict } from '../../types/cockpit';
+import type {
+  CockpitState,
+  DriveFileRecord,
+  ExternalDriveUpdate,
+  SyncConflict,
+} from '../../types/cockpit';
 import { buildWochenblattGoogleDocsRequests } from '../documents/googleDocsAdapter';
 import {
   createDriveConflictCopy,
@@ -305,4 +310,64 @@ export async function resolveConflictWithCopy(params: {
     params.conflict.fileName,
     params.accessToken
   );
+}
+
+/**
+ * Lädt 00_Cockpit_State.json aus Google Drive herunter, falls vorhanden.
+ */
+export async function loadCockpitStateFromDrive(
+  fileId: string,
+  accessToken: string
+): Promise<Partial<CockpitState> | null> {
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    }
+  );
+  if (!res.ok) {
+    throw new Error(
+      `00_Cockpit_State.json konnte nicht aus Drive geladen werden (${res.status})`
+    );
+  }
+  const parsed = (await res.json()) as unknown;
+  if (
+    parsed &&
+    typeof parsed === 'object' &&
+    ('meta' in parsed || 'lessons' in parsed)
+  ) {
+    return parsed as Partial<CockpitState>;
+  }
+  return null;
+}
+
+/**
+ * Vergleicht zwei Drive-Dateiregister und erkennt Dateien, die extern
+ * (z. B. durch Gemini Tasks oder direkt in Google Drive) geändert wurden.
+ */
+export function detectExternalDriveChanges(
+  prevRegistry: Partial<Record<DriveFileRecord['key'], DriveFileRecord>>,
+  nextRegistry: Partial<Record<DriveFileRecord['key'], DriveFileRecord>>
+): ExternalDriveUpdate[] {
+  const updates: ExternalDriveUpdate[] = [];
+  for (const [rawKey, nextRecord] of Object.entries(nextRegistry)) {
+    if (!nextRecord || !nextRecord.lastKnownModifiedTime) continue;
+    const key = rawKey as DriveFileRecord['key'];
+    const prevRecord = prevRegistry[key];
+    if (!prevRecord?.lastKnownModifiedTime) continue;
+
+    const prevTs = new Date(prevRecord.lastKnownModifiedTime).getTime();
+    const nextTs = new Date(nextRecord.lastKnownModifiedTime).getTime();
+    if (!Number.isNaN(prevTs) && !Number.isNaN(nextTs) && nextTs - prevTs > 2000) {
+      updates.push({
+        key,
+        name: nextRecord.name,
+        modifiedTime: nextRecord.lastKnownModifiedTime,
+        webViewLink: nextRecord.webViewLink,
+      });
+    }
+  }
+  return updates;
 }

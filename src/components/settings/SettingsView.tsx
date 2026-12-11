@@ -15,6 +15,7 @@ import {
 import { DRIVE_FOLDER_STRUCTURE } from '../../data/constants';
 import type { CockpitState } from '../../types/cockpit';
 import { buildPushReminderPreview } from '../../services/push/pushPreview';
+import { formatSwissDate, getTodayIsoDate } from '../../utils/swissDate';
 import pushReminderRaw from '../../../scripts/push-reminder.gs?raw';
 
 export function SettingsView({
@@ -23,11 +24,13 @@ export function SettingsView({
   driveFolderLinks,
   onSetDriveConfig,
   onConnectDrive,
+  onRefreshFromDrive,
   onFlushQueue,
   onToggleSimulateOffline,
   onSimulateConflict,
   onOpenConflict,
   onSetDemoDate,
+  onUseTodayDate,
   onSetExportAdapter,
   onToggleNathin,
   onToggleSound,
@@ -42,13 +45,16 @@ export function SettingsView({
     mode?: 'demo' | 'live';
     rootFolderId?: string;
     googleClientId?: string;
+    geminiDebriefUrl?: string;
   }) => void;
   onConnectDrive: () => void;
+  onRefreshFromDrive: () => void;
   onFlushQueue: () => void;
   onToggleSimulateOffline: () => void;
   onSimulateConflict: () => void;
   onOpenConflict: (id: string) => void;
   onSetDemoDate: (date: string) => void;
+  onUseTodayDate: () => void;
   onSetExportAdapter: (adapter: 'google_docs' | 'docx_fallback') => void;
   onToggleNathin: () => void;
   onToggleSound: () => void;
@@ -58,6 +64,7 @@ export function SettingsView({
 }) {
   const [showScriptCode, setShowScriptCode] = useState(false);
   const pushPreview = useMemo(() => buildPushReminderPreview(state), [state]);
+  const todayIso = getTodayIsoDate();
   const presets = [
     { label: 'Do, 26.11. (Abend vorher)', date: '2026-11-26' },
     { label: 'Fr, 27.11. (Schultag)', date: '2026-11-27' },
@@ -147,15 +154,46 @@ export function SettingsView({
           <p className="text-xs text-stone-500 dark:text-slate-400">
             Anleitung in <code className="font-mono">SETUP_GOOGLE_DRIVE.md</code> · Master-State in <code className="font-mono">01_PLANUNG/00_Cockpit_State.json</code>.
           </p>
-          <button
-            type="button"
-            disabled={isSyncing}
-            onClick={onConnectDrive}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-stone-800 disabled:opacity-50 dark:bg-amber-500 dark:text-stone-950"
-          >
-            <Cloud className="h-4 w-4" />
-            {isSyncing ? 'Verbinde...' : 'Mit Google Drive verbinden & Ordner einlesen'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {(state.meta.mode === 'live' || state.meta.rootFolderId.trim().length > 0) && (
+              <button
+                type="button"
+                disabled={isSyncing}
+                onClick={onRefreshFromDrive}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs font-semibold text-ink transition hover:bg-stone-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                Drive-Stand jetzt abrufen
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={isSyncing}
+              onClick={onConnectDrive}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-stone-800 disabled:opacity-50 dark:bg-amber-500 dark:text-stone-950"
+            >
+              <Cloud className="h-4 w-4" />
+              {isSyncing ? 'Verbinde...' : 'Mit Google Drive verbinden & Ordner einlesen'}
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-semibold text-stone-600 dark:text-slate-300">
+            Gemini Micro-Debrief Link (optionaler Direktlink zu deinem Gemini Tasks / Gem)
+          </label>
+          <input
+            type="url"
+            value={state.meta.geminiDebriefUrl || ''}
+            onChange={(e) =>
+              onSetDriveConfig({ geminiDebriefUrl: e.target.value })
+            }
+            placeholder="https://gemini.google.com/app"
+            className="w-full rounded-lg border border-stone-200 bg-paper px-3 py-2 font-mono text-xs text-ink dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+          />
+          <p className="mt-1 text-[11px] text-stone-500 dark:text-slate-400">
+            Standard: gemini.google.com – oder füge hier direkt den Link zu deinem eigenen Gemini-Gem / Tasks-Chat ein.
+          </p>
         </div>
 
         {/* Erkannte Drive-Dateien */}
@@ -318,9 +356,20 @@ export function SettingsView({
 
           <div>
             <p className="mb-1.5 text-xs font-semibold text-stone-600 dark:text-slate-300">
-              Aktives Datum (Demo-Testzeitpunkt)
+              Aktives Datum (Echtzeit oder Demo-Testzeitpunkt)
             </p>
             <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={onUseTodayDate}
+                className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold ${
+                  state.meta.activeDemoDate === todayIso
+                    ? 'border-emerald-700 bg-emerald-700 text-white'
+                    : 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                }`}
+              >
+                Heute (Echtzeit · {formatSwissDate(todayIso)})
+              </button>
               {presets.map((p) => (
                 <button
                   key={p.date}

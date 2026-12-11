@@ -1,3 +1,5 @@
+import type { QuarterId } from '../types/cockpit';
+
 export function parseIsoDate(dateStr: string): Date {
   const [y, m, d] = dateStr.split('-').map(Number);
   return new Date(y, (m || 1) - 1, d || 1, 12, 0, 0, 0);
@@ -119,4 +121,41 @@ export function formatTimeNowSwiss(): string {
   const hh = String(now.getHours()).padStart(2, '0');
   const mm = String(now.getMinutes()).padStart(2, '0');
   return `${hh}:${mm}`;
+}
+
+export function getTodayIsoDate(): string {
+  return toIsoDate(new Date());
+}
+
+export function formatSwissLongDate(dateStr: string): string {
+  const dt = parseIsoDate(dateStr);
+  const weekdays = [
+    'Sonntag',
+    'Montag',
+    'Dienstag',
+    'Mittwoch',
+    'Donnerstag',
+    'Freitag',
+    'Samstag',
+  ];
+  return `${weekdays[dt.getDay()]}, ${formatSwissDate(dateStr)}`;
+}
+
+export function getQuarterForWeek(weekNumber: number): QuarterId {
+  if (weekNumber >= 33 && weekNumber <= 39) return 'Q1';
+  if (weekNumber >= 40) return 'Q2';
+  if (weekNumber >= 1 && weekNumber <= 15) return 'Q3';
+  return 'Q4';
+}
+
+export function formatSwissDateTime(isoStr: string): string {
+  const dt = new Date(isoStr);
+  if (Number.isNaN(dt.getTime())) return isoStr;
+  return dt.toLocaleString('de-CH', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }

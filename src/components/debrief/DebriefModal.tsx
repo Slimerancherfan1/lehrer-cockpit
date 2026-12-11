@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Check,
+  Copy,
+  ExternalLink,
   Mic,
   MicOff,
   Sparkles,
@@ -11,6 +14,10 @@ import {
   parseDebriefInput,
   type ParsedDebriefResult,
 } from '../../services/debrief/debriefParser';
+import {
+  buildGeminiMicroDebriefPrompt,
+  getGeminiDebriefUrl,
+} from '../../services/debrief/geminiBridge';
 import { PENDING_CATEGORIES, SUBJECTS } from '../../data/constants';
 import { SubjectBadge } from '../common/SubjectBadge';
 
@@ -18,11 +25,13 @@ interface SpeechRecognitionInstance {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
-  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onerror: (() => void) | null;
+  onstart: (() => void) | null;
+  onresult: ((event: { resultIndex?: number; results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: ((event: { error?: string; message?: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
+  abort?: () => void;
 }
 
 const EXAMPLE_PROMPTS = [
@@ -36,17 +45,24 @@ export function DebriefModal({
   onClose,
   onConfirmDebrief,
   onQuickToggleLesson,
+  onShowToast,
 }: {
   open: boolean;
   state: CockpitState;
   onClose: () => void;
   onConfirmDebrief: (parsed: ParsedDebriefResult) => void;
   onQuickToggleLesson: (lessonId: string, status: LessonStatus) => void;
+  onShowToast?: (msg: string) => void;
 }) {
   const [text, setText] = useState('');
   const [listening, setListening] = useState(false);
+  const [micError, setMicError] = useState<string | null>(null);
+  const [micStatus, setMicStatus] = useState<string | null>(null);
+  const [copiedForGemini, setCopiedForGemini] = useState(false);
   const [deselectedIds, setDeselectedIds] = useState<Record<string, boolean>>({});
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const baseTextRef = useRef('');
+  const hasRetriedLangRef = useRef(false);
 
   const speechSupported = useMemo(() => {
     if (typeof window === 'undefined') return false;
@@ -60,8 +76,22 @@ export function DebriefModal({
   useEffect(() => {
     if (!open) {
       setListening(false);
-      recognitionRef.current?.stop();
+      setMicStatus(null);
+      setMicError(null);
+      setCopiedForGemini(false);
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // Ignorieren
+      }
     }
+    return () => {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // Ignorieren
+      }
+    };
   }, [open]);
 
   const parsedBase = useMemo(
@@ -94,12 +124,7 @@ export function DebriefModal({
     setDeselectedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const toggleVoice = () => {
-    if (listening) {
-      recognitionRef.current?.stop();
-      setListening(false);
-      return;
-    }
+  const startRecognition = (lang: 'de-CH' | 'de-DE') => {
     const w = window as unknown as {
       SpeechRecognition?: new () => SpeechRecognitionInstance;
       webkitSpeechRecognition?: new () => SpeechRecognitionInstance;
@@ -108,21 +133,135 @@ export function DebriefModal({
     if (!Ctor) return;
 
     const rec = new Ctor();
-    rec.lang = 'de-CH';
-    rec.continuous = false;
+    rec.lang = lang;
+    rec.continuous = true;
     rec.interimResults = true;
-    rec.onresult = (ev) => {
-      let transcript = '';
-      for (let i = 0; i < ev.results.length; i += 1) {
-        transcript += ev.results[i][0].transcript;
-      }
-      setText(transcript);
+
+    rec.onstart = () => {
+      setListening(true);
+      setMicError(null);
+      setMicStatus(`Mikrofon aktiv (${lang}) – sprich einfach drauf los, klicke zum Stoppen.`);
     };
-    rec.onerror = () => setListening(false);
-    rec.onend = () => setListening(false);
+
+    rec.onresult = (ev) => {
+      let sessionTranscript = '';
+      for (let i = 0; i < ev.results.length; i += 1) {
+        sessionTranscript += ev.results[i][0].transcript;
+      }
+      const prefix = baseTextRef.current;
+      const combined = prefix
+        ? `${prefix} ${sessionTranscript.trim()}`.trim()
+        : sessionTranscript.trim();
+      setText(combined);
+    };
+
+    rec.onerror = (ev) => {
+      const code = ev?.error || '';
+      if (
+        code === 'language-not-supported' &&
+        lang === 'de-CH' &&
+        !hasRetriedLangRef.current
+      ) {
+        hasRetriedLangRef.current = true;
+        startRecognition('de-DE');
+        return;
+      }
+
+      const errorMessages: Record<string, string> = {
+        'not-allowed':
+          'Mikrofon-Zugriff wurde blockiert. Bitte klicke links oben in der Browser-Adressleiste auf das Schloss/Einstellungs-Symbol und erlaube das Mikrofon.',
+        'service-not-allowed':
+          'Spracherkennung wurde vom Browser/System blockiert. Tipp: Nutze Win + H (Windows-Diktat) direkt im Textfeld.',
+        'audio-capture':
+          'Kein Mikrofon gefunden. Prüfe dein Eingabegerät in den Systemeinstellungen.',
+        'no-speech':
+          'Keine Sprache erkannt – bitte näher ans Mikrofon sprechen oder nochmals starten.',
+        network:
+          'Die Browser-Spracherkennung benötigt eine aktive Verbindung zum Google-Sprachdienst (funktioniert in Chrome/Edge). Tipp: Mit Win + H (Windows) oder der Handy-Tastatur kannst du jederzeit direkt ins Feld diktieren.',
+        aborted: 'Sprachaufnahme beendet.',
+      };
+
+      setListening(false);
+      setMicStatus(null);
+      if (code !== 'aborted') {
+        setMicError(
+          errorMessages[code] ||
+            `Spracherkennung fehlgeschlagen (${code || 'unbekannt'}). Tipp: Nutze Win + H direkt im Textfeld.`
+        );
+      }
+    };
+
+    rec.onend = () => {
+      setListening(false);
+      setMicStatus(null);
+    };
+
     recognitionRef.current = rec;
-    setListening(true);
-    rec.start();
+    try {
+      rec.start();
+    } catch (err) {
+      setListening(false);
+      setMicStatus(null);
+      setMicError(
+        err instanceof Error
+          ? `Mikrofon konnte nicht gestartet werden: ${err.message}`
+          : 'Mikrofon konnte nicht gestartet werden.'
+      );
+    }
+  };
+
+  const toggleVoice = () => {
+    setMicError(null);
+
+    if (listening) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // Ignorieren
+      }
+      setListening(false);
+      setMicStatus(null);
+      return;
+    }
+
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      setMicError('Mikrofon benötigt HTTPS oder localhost.');
+      return;
+    }
+
+    if (!speechSupported) {
+      setMicError(
+        'Dieser Browser unterstützt keine direkte Web-Spracherkennung (funktioniert in Chrome, Edge oder Safari). Tipp: Mit Win + H (Windows) oder dem Handy-Tastatur-Mikrofon kannst du direkt ins Textfeld diktieren.'
+      );
+      return;
+    }
+
+    baseTextRef.current = text.trim();
+    hasRetriedLangRef.current = false;
+    startRecognition('de-CH');
+  };
+
+  const geminiUrl = getGeminiDebriefUrl(state);
+
+  const handleOpenGeminiMicroDebrief = async () => {
+    const prompt = buildGeminiMicroDebriefPrompt(state, text);
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(prompt);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    setCopiedForGemini(copied);
+    if (copied) {
+      onShowToast?.('Micro-Debrief kopiert – in Gemini mit Strg+V einfügen!');
+    } else {
+      onShowToast?.('Gemini geöffnet – füge dein Micro-Debrief dort direkt ein.');
+    }
+    window.open(geminiUrl, '_blank', 'noopener,noreferrer');
   };
 
   const currentWeekLessons = state.lessons.filter(
@@ -185,23 +324,36 @@ export function DebriefModal({
             <button
               type="button"
               onClick={toggleVoice}
-              disabled={!speechSupported}
               title={
                 speechSupported
-                  ? 'Browser-Spracheingabe (de-CH) starten/stoppen'
-                  : 'Spracheingabe in diesem Browser nicht verfügbar'
+                  ? 'Browser-Spracheingabe (de-CH / de-DE) starten/stoppen'
+                  : 'Spracheingabe-Hinweise anzeigen'
               }
               className={`absolute right-2.5 bottom-2.5 rounded-lg p-2 transition ${
                 listening
-                  ? 'bg-red-600 text-white'
+                  ? 'animate-pulse bg-red-600 text-white'
                   : speechSupported
                     ? 'bg-stone-200 text-stone-700 hover:bg-stone-300 dark:bg-slate-800 dark:text-slate-200'
-                    : 'cursor-not-allowed bg-stone-100 text-stone-400 dark:bg-slate-800/50 dark:text-slate-600'
+                    : 'bg-amber-100 text-amber-800 hover:bg-amber-200 dark:bg-amber-950/60 dark:text-amber-300'
               }`}
             >
               {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
             </button>
           </div>
+
+          {micStatus && (
+            <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-900 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
+              <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-red-600" />
+              <span>{micStatus}</span>
+            </div>
+          )}
+
+          {micError && (
+            <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
+              <span>{micError}</span>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] font-medium text-stone-500 dark:text-slate-400">
@@ -345,6 +497,45 @@ export function DebriefModal({
             )}
           </div>
         )}
+
+        {/* Gemini Micro-Debrief Brücke */}
+        <div className="mt-4 rounded-xl border border-sky-200 bg-sky-50/70 p-3.5 dark:border-sky-800/70 dark:bg-sky-950/30">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="max-w-md">
+              <p className="flex items-center gap-1.5 text-xs font-bold text-sky-950 dark:text-sky-100">
+                <Sparkles className="h-3.5 w-3.5 text-sky-700 dark:text-sky-400" />
+                Feinplanungen mit Gemini anpassen (Micro-Debrief)
+              </p>
+              <p className="mt-0.5 text-[11px] text-sky-900/80 dark:text-sky-200/80">
+                Der Cockpit-Debrief speichert Status, Beobachtungen & Pendenzen. Für automatische Anpassungen deiner Feinplanungen in Google Drive übergibst du das Micro-Debrief direkt an Gemini Tasks / deinen Gem.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleOpenGeminiMicroDebrief}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-800 active:scale-95"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                <span>Micro-Debrief kopieren & Gemini öffnen</span>
+              </button>
+              <a
+                href={geminiUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-lg border border-sky-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-sky-900 transition hover:bg-sky-100 dark:border-sky-800 dark:bg-slate-900 dark:text-sky-200"
+              >
+                <span>Direkt zu Gemini</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+          </div>
+          {copiedForGemini && (
+            <p className="mt-2 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+              Prompt mit Datum, KW und Lektionsstand kopiert – in Gemini einfach mit Strg+V einfügen!
+            </p>
+          )}
+        </div>
 
         {/* Direkte Schnell-Toggles zum Antippen */}
         <div className="mt-4 border-t border-stone-200 pt-4 dark:border-slate-800">

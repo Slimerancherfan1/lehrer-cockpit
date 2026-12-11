@@ -52,6 +52,8 @@ export interface CockpitMeta {
   currentWeekNumber: number;
   currentQuarter: QuarterId;
   activeDemoDate: string; // YYYY-MM-DD
+  useRealDate?: boolean;
+  geminiDebriefUrl?: string;
   mode: 'demo' | 'live';
   rootFolderId: string;
   googleClientId: string;
@@ -401,6 +403,13 @@ export interface DriveFileRecord {
   webViewLink?: string;
   lastKnownModifiedTime?: string;
   lastSyncedAt?: string;
+}
+
+export interface ExternalDriveUpdate {
+  key: DriveFileRecord['key'];
+  name: string;
+  modifiedTime: string;
+  webViewLink?: string;
 }
 
 export interface SyncConflict {
