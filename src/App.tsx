@@ -1,0 +1,270 @@
+import { useEffect } from 'react';
+import { Mic, Plus } from 'lucide-react';
+import { useCockpitStore } from './store/useCockpitStore';
+import { Sidebar } from './components/layout/Sidebar';
+import { MobileNav } from './components/layout/MobileNav';
+import { TopBar } from './components/layout/TopBar';
+import { NathinBanner } from './components/layout/NathinBanner';
+import { CockpitView } from './components/cockpit/CockpitView';
+import { LiveModeView } from './components/live/LiveModeView';
+import { PendenzenView } from './components/pendenzen/PendenzenView';
+import { PrintBatchView } from './components/print/PrintBatchView';
+import { StudioView } from './components/studio/StudioView';
+import { ExamsView } from './components/exams/ExamsView';
+import { GradeCalculatorView } from './components/grades/GradeCalculatorView';
+import { PartnerHaHubView } from './components/hub/PartnerHaHubView';
+import { FridayCheckView } from './components/friday/FridayCheckView';
+import { SettingsView } from './components/settings/SettingsView';
+import { DebriefModal } from './components/debrief/DebriefModal';
+import { SubstitutionModal } from './components/cockpit/SubstitutionModal';
+import { ConflictModal } from './components/settings/ConflictModal';
+
+export function App() {
+  const store = useCockpitStore();
+  const {
+    state,
+    hydrated,
+    activeTab,
+    debriefOpen,
+    substitutionOpen,
+    studioWeekNumber,
+    activeConflictId,
+    toastMessage,
+    isSyncing,
+    driveFolderLinks,
+  } = store;
+
+  useEffect(() => {
+    store.hydrate();
+
+    const onOnline = () => {
+      store.setBrowserOnline(true);
+    };
+    const onOffline = () => {
+      store.setBrowserOnline(false);
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const activeConflict =
+    state.sync.conflicts.find((c) => c.id === activeConflictId) || null;
+
+  if (!hydrated) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-paper text-sm text-stone-500 dark:bg-slate-950 dark:text-slate-400">
+        Lade Unterrichts-Cockpit...
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-screen bg-paper text-ink dark:bg-slate-950 dark:text-slate-100">
+      <Sidebar
+        activeTab={activeTab}
+        onSelect={store.setActiveTab}
+        onOpenSubstitution={() => store.setSubstitutionOpen(true)}
+        state={state}
+      />
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <TopBar
+          state={state}
+          isSyncing={isSyncing}
+          onToggleDark={store.toggleDarkMode}
+          onToggleSound={store.toggleSound}
+          onOpenSettings={() => store.setActiveTab('einstellungen')}
+          onFlushQueue={store.flushOfflineQueue}
+          onOpenConflict={() => {
+            const first = state.sync.conflicts[0];
+            if (first) store.setActiveConflictId(first.id);
+          }}
+        />
+
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-5 pb-28 sm:px-6 lg:pb-16">
+          <div className="no-print">
+            <NathinBanner state={state} onHide={store.toggleNathin} />
+          </div>
+
+          {activeTab === 'cockpit' && (
+            <CockpitView
+              state={state}
+              onNavigate={store.setActiveTab}
+              onSetLessonStatus={store.setLessonStatus}
+              onApproveProposal={store.approveProposal}
+              onDismissProposal={store.dismissProposal}
+              onTriggerWeekClose={store.triggerWeekClose}
+              onOpenSubstitution={() => store.setSubstitutionOpen(true)}
+              onShowToast={store.showToast}
+            />
+          )}
+
+          {activeTab === 'live' && (
+            <LiveModeView state={state} onShowToast={store.showToast} />
+          )}
+
+          {activeTab === 'pendenzen' && (
+            <PendenzenView
+              state={state}
+              onToggleStatus={store.togglePendingStatus}
+              onAddTask={store.addPendingTask}
+              onDeleteTask={store.deletePendingTask}
+            />
+          )}
+
+          {activeTab === 'druckbatch' && (
+            <PrintBatchView
+              state={state}
+              onTogglePrintJob={store.togglePrintJob}
+              onAddPrintJob={store.addPrintJob}
+              onOpenWochenblattPreview={(wk, tab) => {
+                store.setStudioWeekNumber(wk);
+                store.setActiveTab(tab);
+              }}
+              onShowToast={store.showToast}
+            />
+          )}
+
+          {activeTab === 'studio' && (
+            <StudioView
+              state={state}
+              selectedWeek={studioWeekNumber}
+              isSyncing={isSyncing}
+              onSelectWeek={store.setStudioWeekNumber}
+              onUpdateWochenblatt={store.updateWochenblatt}
+              onMoveCarryOver={store.moveCarryOverToNextWeek}
+              onSyncToDrive={store.syncWochenblattToDrive}
+              onSetRuleMode={store.setAutomationRuleMode}
+              onToggleRuleEnabled={store.toggleAutomationRuleEnabled}
+              onApproveProposal={store.approveProposal}
+              onDismissProposal={store.dismissProposal}
+              onUpdateRuleSettings={store.updateRuleSettings}
+              onAddCustomRule={store.addCustomRule}
+              onToggleCustomRule={store.toggleCustomRule}
+              onSetCustomRuleMode={store.setCustomRuleMode}
+              onDeleteCustomRule={store.deleteCustomRule}
+              onRunCustomRuleNow={store.runCustomRuleNow}
+              onUndoAction={store.undoAction}
+              onShowToast={store.showToast}
+            />
+          )}
+
+          {activeTab === 'pruefungen' && (
+            <ExamsView
+              state={state}
+              onToggleMilestone={store.toggleExamMilestone}
+              onToggleSignature={store.toggleExamSignature}
+              onAddOrUpdateMakeup={store.addOrUpdateExamMakeup}
+              onRemoveMakeup={store.removeExamMakeup}
+              onAddPendingTask={store.addPendingTask}
+              onShowToast={store.showToast}
+            />
+          )}
+
+          {activeTab === 'noten' && (
+            <GradeCalculatorView
+              state={state}
+              isSyncing={isSyncing}
+              onUpdateMaxPoints={store.updateExamMaxPoints}
+              onSetStudentPoints={store.setStudentExamPoints}
+              onExportGradesToDrive={store.exportGradesToDrive}
+              onShowToast={store.showToast}
+            />
+          )}
+
+          {activeTab === 'hub' && (
+            <PartnerHaHubView
+              state={state}
+              onToggleHandover={store.toggleSabinaHandover}
+              onAddHandover={store.addSabinaHandover}
+              onDeleteHandover={store.deleteSabinaHandover}
+              onUpdateParentTalk={store.updateParentTalk}
+              onOpenSubstitution={() => store.setSubstitutionOpen(true)}
+              onShowToast={store.showToast}
+            />
+          )}
+
+          {activeTab === 'freitagscheck' && (
+            <FridayCheckView
+              state={state}
+              onSetMark={store.setWeeklyCheckMark}
+              onMarkAllOk={store.markAllRemainingOk}
+            />
+          )}
+
+          {activeTab === 'einstellungen' && (
+            <SettingsView
+              state={state}
+              isSyncing={isSyncing}
+              driveFolderLinks={driveFolderLinks}
+              onSetDriveConfig={store.setDriveConfig}
+              onConnectDrive={store.connectAndDiscoverDrive}
+              onFlushQueue={store.flushOfflineQueue}
+              onToggleSimulateOffline={store.toggleSimulateOffline}
+              onSimulateConflict={store.simulateDemoConflict}
+              onOpenConflict={(id) => store.setActiveConflictId(id)}
+              onSetDemoDate={store.setActiveDemoDate}
+              onSetExportAdapter={store.setExportAdapter}
+              onToggleNathin={store.toggleNathin}
+              onToggleSound={store.toggleSound}
+              onToggleDark={store.toggleDarkMode}
+              onResetDemo={store.resetDemoData}
+              onShowToast={store.showToast}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Prominenter Floating-Button: + 30-Sek.-Debrief */}
+      <button
+        type="button"
+        onClick={() => store.setDebriefOpen(true)}
+        className="no-print fixed right-4 bottom-20 z-30 inline-flex items-center gap-2 rounded-full bg-stone-900 px-4 py-3 text-xs font-bold text-white shadow-lg transition hover:bg-stone-800 active:scale-95 dark:bg-amber-500 dark:text-stone-950 dark:hover:bg-amber-400 sm:right-6 lg:bottom-6"
+      >
+        <Plus className="h-4 w-4" />
+        <span>30-Sek.-Debrief</span>
+        <Mic className="h-3.5 w-3.5 opacity-80" />
+      </button>
+
+      {/* Dezente Toast-Rückmeldung */}
+      {toastMessage && (
+        <div
+          role="status"
+          className="no-print fixed bottom-36 left-1/2 z-40 -translate-x-1/2 rounded-xl border border-stone-700 bg-stone-900 px-4 py-2.5 text-xs font-medium text-white shadow-xl dark:border-slate-700 dark:bg-slate-800 lg:bottom-6"
+        >
+          {toastMessage}
+        </div>
+      )}
+
+      <MobileNav activeTab={activeTab} onSelect={store.setActiveTab} />
+
+      <DebriefModal
+        open={debriefOpen}
+        state={state}
+        onClose={() => store.setDebriefOpen(false)}
+        onConfirmDebrief={store.submitDebrief}
+        onQuickToggleLesson={store.setLessonStatus}
+      />
+
+      <SubstitutionModal
+        open={substitutionOpen}
+        state={state}
+        onClose={() => store.setSubstitutionOpen(false)}
+        onShowToast={store.showToast}
+      />
+
+      <ConflictModal
+        conflict={activeConflict}
+        onClose={() => store.setActiveConflictId(null)}
+        onResolve={store.resolveConflict}
+      />
+    </div>
+  );
+}
+
+export default App;

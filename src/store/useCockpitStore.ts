@@ -1,0 +1,1530 @@
+import { create } from 'zustand';
+import type {
+  AutomationMode,
+  AutomationRuleId,
+  CockpitState,
+  CustomAutomationRule,
+  LessonStatus,
+  NavTabId,
+  OfflineQueueItem,
+  ParentTalkStatus,
+  PendingCategory,
+  PendingTask,
+  PrintJob,
+  RuleSettings,
+  SubjectId,
+  SyncConflict,
+  SyncStatusType,
+  WeeklyCheckMark,
+  WochenblattDocument,
+} from '../types/cockpit';
+import { createDemoState } from '../data/demoState';
+import {
+  clearOfflineDb,
+  loadStateFromOfflineDb,
+  saveQueueToOfflineDb,
+  saveStateToOfflineDb,
+} from '../services/storage/offlineDb';
+import type { ParsedDebriefResult } from '../services/debrief/debriefParser';
+import {
+  applyDebriefResult,
+  confirmAutomationProposal,
+  runExam14DayRadarRule,
+  runMiHalfClassSyncRule,
+  triggerWeekCloseRule,
+} from '../services/automations/automationEngine';
+import {
+  applyUndoSnapshot,
+  evaluateCustomRule,
+  pushUndoSnapshot,
+} from '../services/automations/customRules';
+import { playSubtleCheckSound } from '../services/feedback/sound';
+import { triggerSubtleConfetti } from '../services/feedback/confetti';
+import {
+  getValidGoogleToken,
+  requestGoogleOAuthToken,
+} from '../services/drive/googleAuth';
+import { discoverDriveWorkspace } from '../services/drive/driveDiscovery';
+import {
+  flushLiveSyncQueue,
+  resolveConflictWithCopy,
+  syncWochenblattToGoogleDoc,
+} from '../services/drive/driveSync';
+import { syncGradesToSheet } from '../services/drive/sheetsSync';
+
+interface UiSlice {
+  hydrated: boolean;
+  activeTab: NavTabId;
+  debriefOpen: boolean;
+  substitutionOpen: boolean;
+  studioWeekNumber: number;
+  activeConflictId: string | null;
+  toastMessage: string | null;
+  isSyncing: boolean;
+  browserOnline: boolean;
+  planungFolderId?: string;
+  wochenblattFolderId?: string;
+  driveFolderLinks: Record<string, string>;
+}
+
+interface CockpitStore extends UiSlice {
+  state: CockpitState;
+  hydrate: () => Promise<void>;
+  setActiveTab: (tab: NavTabId) => void;
+  setDebriefOpen: (open: boolean) => void;
+  setSubstitutionOpen: (open: boolean) => void;
+  setStudioWeekNumber: (weekNumber: number) => void;
+  setActiveConflictId: (id: string | null) => void;
+  showToast: (msg: string | null) => void;
+
+  // Theme, Audio, Meta
+  toggleDarkMode: () => void;
+  toggleSound: () => void;
+  toggleNathin: () => void;
+  setActiveDemoDate: (date: string) => void;
+  setExportAdapter: (adapter: 'google_docs' | 'docx_fallback') => void;
+  setDriveConfig: (config: {
+    mode?: 'demo' | 'live';
+    rootFolderId?: string;
+    googleClientId?: string;
+  }) => void;
+  toggleSimulateOffline: () => void;
+  setBrowserOnline: (online: boolean) => void;
+  resetDemoData: () => Promise<void>;
+
+  // Lektionen & Debrief
+  setLessonStatus: (lessonId: string, status: LessonStatus) => void;
+  submitDebrief: (parsed: ParsedDebriefResult) => void;
+
+  // Pendenzen
+  togglePendingStatus: (taskId: string) => void;
+  addPendingTask: (task: {
+    title: string;
+    category: PendingCategory;
+    dueDate: string;
+    subject?: SubjectId;
+    notes?: string;
+  }) => void;
+  deletePendingTask: (taskId: string) => void;
+
+  // Druck-Batch
+  togglePrintJob: (jobId: string) => void;
+  addPrintJob: (job: Omit<PrintJob, 'id' | 'done' | 'tonerMode'>) => void;
+
+  // Wochenblatt-Studio
+  updateWochenblatt: (weekNumber: number, updated: WochenblattDocument) => void;
+  moveCarryOverToNextWeek: (fromWeek: number, rowId: string) => void;
+
+  // Automationen & Phase 2 Regel-Editor / Undo
+  setAutomationRuleMode: (ruleId: AutomationRuleId, mode: AutomationMode) => void;
+  toggleAutomationRuleEnabled: (ruleId: AutomationRuleId) => void;
+  approveProposal: (proposalId: string) => void;
+  dismissProposal: (proposalId: string) => void;
+  triggerWeekClose: () => void;
+  updateRuleSettings: (patch: Partial<RuleSettings>) => void;
+  addCustomRule: (rule: Omit<CustomAutomationRule, 'id'>) => void;
+  toggleCustomRule: (ruleId: string) => void;
+  setCustomRuleMode: (ruleId: string, mode: AutomationMode) => void;
+  deleteCustomRule: (ruleId: string) => void;
+  runCustomRuleNow: (ruleId: string) => void;
+  undoAction: (snapshotId: string) => void;
+
+  // Prüfungen, Nachhol-Tracker & Unterschriften
+  toggleExamMilestone: (examId: string, step: number) => void;
+  toggleExamSignature: (examId: string, studentId: string) => void;
+  addOrUpdateExamMakeup: (
+    examId: string,
+    studentId: string,
+    status: 'open' | 'scheduled' | 'completed',
+    scheduledDate?: string,
+    note?: string
+  ) => void;
+  removeExamMakeup: (examId: string, studentId: string) => void;
+
+  // Freitags-Abhak-Modus
+  setWeeklyCheckMark: (
+    weekNumber: number,
+    studentId: string,
+    mark: WeeklyCheckMark
+  ) => void;
+  markAllRemainingOk: (weekNumber: number) => void;
+
+  // Phase 2: Sabina & Eltern-Hub + Schweizer Notenrechner
+  updateParentTalk: (
+    studentId: string,
+    patch: { status?: ParentTalkStatus; sentences?: string }
+  ) => void;
+  toggleSabinaHandover: (id: string) => void;
+  addSabinaHandover: (title: string, dueDate: string, note?: string) => void;
+  deleteSabinaHandover: (id: string) => void;
+  updateExamMaxPoints: (examId: string, maxPoints: number) => void;
+  setStudentExamPoints: (
+    examId: string,
+    studentId: string,
+    points: number | null,
+    absent?: boolean
+  ) => void;
+  exportGradesToDrive: (examId: string) => Promise<void>;
+
+  // Drive Live-Sync & Konfliktschutz
+  connectAndDiscoverDrive: () => Promise<void>;
+  syncWochenblattToDrive: (weekNumber: number) => Promise<void>;
+  flushOfflineQueue: () => Promise<void>;
+  simulateDemoConflict: () => void;
+  resolveConflict: (
+    conflictId: string,
+    strategy: 'use_drive' | 'use_cockpit' | 'create_copy'
+  ) => Promise<void>;
+}
+
+function applyDarkClass(dark: boolean) {
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.toggle('dark', dark);
+  }
+}
+
+function computeSyncStatus(state: CockpitState, browserOnline: boolean): SyncStatusType {
+  if (state.sync.conflicts.length > 0) return 'conflict';
+  if (state.meta.simulateOffline || !browserOnline) return 'offline';
+  if (state.sync.offlineQueue.length > 0) return 'pending_queue';
+  if (state.meta.mode === 'demo') return 'demo';
+  return 'synced';
+}
+
+function awardXp(
+  state: CockpitState,
+  xpDelta: number,
+  questUpdates?: Array<{ id: string; increment?: number; setValue?: number }>
+): CockpitState {
+  const newXp = Math.max(0, state.gamification.xp + xpDelta);
+  const newLevel = Math.floor(newXp / 150) + 1;
+  let nextQuests = state.gamification.quests;
+
+  if (questUpdates && questUpdates.length > 0) {
+    nextQuests = nextQuests.map((q) => {
+      const upd = questUpdates.find((u) => u.id === q.id);
+      if (!upd) return q;
+      const nextCurrent =
+        upd.setValue !== undefined
+          ? Math.min(q.target, upd.setValue)
+          : Math.min(q.target, q.current + (upd.increment || 0));
+      return {
+        ...q,
+        current: nextCurrent,
+        completed: nextCurrent >= q.target,
+      };
+    });
+  }
+
+  return {
+    ...state,
+    gamification: {
+      ...state.gamification,
+      xp: newXp,
+      level: newLevel,
+      quests: nextQuests,
+    },
+  };
+}
+
+function enqueueIfNeeded(
+  state: CockpitState,
+  actionType: OfflineQueueItem['actionType'],
+  targetKey: string,
+  description: string,
+  browserOnline: boolean
+): CockpitState {
+  const shouldQueue =
+    state.meta.simulateOffline || !browserOnline || state.meta.mode === 'live';
+
+  if (!shouldQueue) {
+    return {
+      ...state,
+      sync: {
+        ...state.sync,
+        status: computeSyncStatus(state, browserOnline),
+      },
+    };
+  }
+
+  const item: OfflineQueueItem = {
+    id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: new Date().toISOString(),
+    actionType,
+    targetKey,
+    description,
+    retries: 0,
+  };
+
+  const nextQueue = [...state.sync.offlineQueue, item];
+  const nextState: CockpitState = {
+    ...state,
+    sync: {
+      ...state.sync,
+      offlineQueue: nextQueue,
+    },
+  };
+  nextState.sync.status = computeSyncStatus(nextState, browserOnline);
+  return nextState;
+}
+
+export const useCockpitStore = create<CockpitStore>((set, get) => {
+  const persistAndSet = (
+    updater: (prev: CockpitState) => CockpitState,
+    queueInfo?: {
+      actionType: OfflineQueueItem['actionType'];
+      targetKey: string;
+      description: string;
+    }
+  ) => {
+    const { browserOnline } = get();
+    set((store) => {
+      let next = updater(store.state);
+      next = {
+        ...next,
+        meta: {
+          ...next.meta,
+          lastUpdated: new Date().toISOString(),
+        },
+      };
+      if (queueInfo) {
+        next = enqueueIfNeeded(
+          next,
+          queueInfo.actionType,
+          queueInfo.targetKey,
+          queueInfo.description,
+          browserOnline
+        );
+      } else {
+        next = {
+          ...next,
+          sync: {
+            ...next.sync,
+            status: computeSyncStatus(next, browserOnline),
+          },
+        };
+      }
+      saveStateToOfflineDb(next).catch(() => {});
+      saveQueueToOfflineDb(next.sync.offlineQueue).catch(() => {});
+      return { state: next };
+    });
+  };
+
+  return {
+    state: createDemoState(),
+    hydrated: false,
+    activeTab: 'cockpit',
+    debriefOpen: false,
+    substitutionOpen: false,
+    studioWeekNumber: 49,
+    activeConflictId: null,
+    toastMessage: null,
+    isSyncing: false,
+    browserOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+    driveFolderLinks: {},
+
+    async hydrate() {
+      const saved = await loadStateFromOfflineDb();
+      const defaults = createDemoState();
+      const base: CockpitState = saved
+        ? {
+            ...defaults,
+            ...saved,
+            parentTalks: saved.parentTalks || defaults.parentTalks,
+            sabinaHandovers: saved.sabinaHandovers || defaults.sabinaHandovers,
+            gradeSheets: saved.gradeSheets || defaults.gradeSheets,
+            customRules: saved.customRules || defaults.customRules,
+            ruleSettings: saved.ruleSettings || defaults.ruleSettings,
+            undoHistory: saved.undoHistory || [],
+          }
+        : defaults;
+
+      const withRadar = runExam14DayRadarRule(base);
+      const online = typeof navigator !== 'undefined' ? navigator.onLine : true;
+      withRadar.sync.status = computeSyncStatus(withRadar, online);
+      applyDarkClass(withRadar.meta.darkMode);
+
+      const nextWeek = withRadar.meta.currentWeekNumber + 1;
+      const studioWeek = withRadar.wochenblaetter[nextWeek]
+        ? nextWeek
+        : withRadar.meta.currentWeekNumber;
+
+      set({
+        state: withRadar,
+        hydrated: true,
+        browserOnline: online,
+        studioWeekNumber: studioWeek,
+      });
+    },
+
+    setActiveTab(tab) {
+      set({ activeTab: tab });
+    },
+
+    setDebriefOpen(open) {
+      set({ debriefOpen: open });
+    },
+
+    setSubstitutionOpen(open) {
+      set({ substitutionOpen: open });
+    },
+
+    setStudioWeekNumber(weekNumber) {
+      set({ studioWeekNumber: weekNumber });
+    },
+
+    setActiveConflictId(id) {
+      set({ activeConflictId: id });
+    },
+
+    showToast(msg) {
+      set({ toastMessage: msg });
+      if (msg) {
+        setTimeout(() => {
+          if (get().toastMessage === msg) {
+            set({ toastMessage: null });
+          }
+        }, 4200);
+      }
+    },
+
+    toggleDarkMode() {
+      persistAndSet((prev) => {
+        const darkMode = !prev.meta.darkMode;
+        applyDarkClass(darkMode);
+        return { ...prev, meta: { ...prev.meta, darkMode } };
+      });
+    },
+
+    toggleSound() {
+      persistAndSet((prev) => {
+        const soundEnabled = !prev.meta.soundEnabled;
+        if (soundEnabled) playSubtleCheckSound(true, 'tick');
+        return { ...prev, meta: { ...prev.meta, soundEnabled } };
+      });
+    },
+
+    toggleNathin() {
+      persistAndSet((prev) => ({
+        ...prev,
+        meta: { ...prev.meta, showNathin: !prev.meta.showNathin },
+      }));
+    },
+
+    setActiveDemoDate(date) {
+      persistAndSet((prev) =>
+        runExam14DayRadarRule({
+          ...prev,
+          meta: { ...prev.meta, activeDemoDate: date },
+        })
+      );
+      get().showToast(`Aktives Datum umgestellt auf ${date}.`);
+    },
+
+    setExportAdapter(exportAdapter) {
+      persistAndSet((prev) => ({
+        ...prev,
+        meta: { ...prev.meta, exportAdapter },
+      }));
+    },
+
+    setDriveConfig(config) {
+      persistAndSet((prev) => ({
+        ...prev,
+        meta: {
+          ...prev.meta,
+          mode: config.mode ?? prev.meta.mode,
+          rootFolderId: config.rootFolderId ?? prev.meta.rootFolderId,
+          googleClientId: config.googleClientId ?? prev.meta.googleClientId,
+        },
+      }));
+    },
+
+    toggleSimulateOffline() {
+      persistAndSet((prev) => ({
+        ...prev,
+        meta: { ...prev.meta, simulateOffline: !prev.meta.simulateOffline },
+      }));
+    },
+
+    setBrowserOnline(online) {
+      set((store) => {
+        const next: CockpitState = {
+          ...store.state,
+          sync: {
+            ...store.state.sync,
+            status: computeSyncStatus(store.state, online),
+          },
+        };
+        return { browserOnline: online, state: next };
+      });
+    },
+
+    async resetDemoData() {
+      await clearOfflineDb();
+      const fresh = createDemoState();
+      applyDarkClass(fresh.meta.darkMode);
+      set({
+        state: fresh,
+        studioWeekNumber: 49,
+        activeConflictId: null,
+      });
+      get().showToast('Demo-Daten sauber auf Ausgangsstand zurückgesetzt.');
+    },
+
+    setLessonStatus(lessonId, status) {
+      const sound = get().state.meta.soundEnabled;
+      playSubtleCheckSound(sound, status === 'done' ? 'complete' : 'tick');
+
+      persistAndSet(
+        (prev) => {
+          const target = prev.lessons.find((l) => l.id === lessonId);
+          let next: CockpitState = {
+            ...prev,
+            lessons: prev.lessons.map((l) =>
+              l.id === lessonId ? { ...l, status } : l
+            ),
+          };
+          if (status === 'done' && target?.status !== 'done') {
+            next = awardXp(next, 15);
+          }
+          if (target?.subject === 'mi' && target.halfClass === 'HK_A') {
+            next = runMiHalfClassSyncRule(next, lessonId);
+          }
+          return next;
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: lessonId,
+          description: `Lektions-Status geändert (${lessonId} → ${status})`,
+        }
+      );
+    },
+
+    submitDebrief(parsed) {
+      const sound = get().state.meta.soundEnabled;
+      playSubtleCheckSound(sound, 'complete');
+
+      persistAndSet(
+        (prev) => {
+          const applied = applyDebriefResult(prev, parsed);
+          return awardXp(applied, 40, [{ id: 'q-daily-debrief', increment: 1 }]);
+        },
+        {
+          actionType: 'sync_sheet_observations',
+          targetKey: 'debrief',
+          description: `30-Sek.-Debrief (${parsed.statusUpdates.length} Status, ${parsed.observations.length} Beobachtungen, ${parsed.newTasks.length} Pendenzen)`,
+        }
+      );
+      set({ debriefOpen: false });
+      get().showToast('30-Sek.-Debrief verarbeitet (+40 XP).');
+    },
+
+    togglePendingStatus(taskId) {
+      const sound = get().state.meta.soundEnabled;
+      persistAndSet(
+        (prev) => {
+          const current = prev.pendingTasks.find((t) => t.id === taskId);
+          if (!current) return prev;
+          const nextStatus: LessonStatus =
+            current.status === 'open'
+              ? 'partial'
+              : current.status === 'partial'
+                ? 'done'
+                : 'open';
+
+          playSubtleCheckSound(sound, nextStatus === 'done' ? 'complete' : 'tick');
+
+          let next: CockpitState = {
+            ...prev,
+            pendingTasks: prev.pendingTasks.map((t) =>
+              t.id === taskId ? { ...t, status: nextStatus } : t
+            ),
+          };
+          if (nextStatus === 'done' && current.status !== 'done') {
+            next = awardXp(next, 20, [{ id: 'q-daily-pendenzen', increment: 1 }]);
+          }
+          return next;
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: taskId,
+          description: 'Pendenz-Status aktualisiert',
+        }
+      );
+    },
+
+    addPendingTask(task) {
+      persistAndSet(
+        (prev) => {
+          const newTask: PendingTask = {
+            id: `pend-${Date.now()}`,
+            title: task.title,
+            category: task.category,
+            dueDate: task.dueDate,
+            subject: task.subject,
+            status: 'open',
+            source: 'Manuell im Cockpit',
+            notes: task.notes,
+            createdAt: new Date().toISOString(),
+          };
+          return {
+            ...prev,
+            pendingTasks: [newTask, ...prev.pendingTasks],
+          };
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: 'pendingTasks',
+          description: `Neue Pendenz: ${task.title}`,
+        }
+      );
+    },
+
+    deletePendingTask(taskId) {
+      persistAndSet(
+        (prev) => ({
+          ...prev,
+          pendingTasks: prev.pendingTasks.filter((t) => t.id !== taskId),
+        }),
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: taskId,
+          description: 'Pendenz entfernt',
+        }
+      );
+    },
+
+    togglePrintJob(jobId) {
+      const sound = get().state.meta.soundEnabled;
+      persistAndSet(
+        (prev) => {
+          const updatedJobs = prev.printJobs.map((j) =>
+            j.id === jobId ? { ...j, done: !j.done } : j
+          );
+          const doneCount = updatedJobs.filter((j) => j.done).length;
+          const allDone = updatedJobs.length > 0 && doneCount === updatedJobs.length;
+          const toggledJob = updatedJobs.find((j) => j.id === jobId);
+
+          if (allDone) {
+            playSubtleCheckSound(sound, 'complete');
+            triggerSubtleConfetti();
+          } else if (toggledJob?.done) {
+            playSubtleCheckSound(sound, 'tick');
+          }
+
+          let next: CockpitState = {
+            ...prev,
+            printJobs: updatedJobs,
+          };
+          const bonusXp = allDone ? 30 : toggledJob?.done ? 10 : 0;
+          next = awardXp(next, bonusXp, [
+            { id: 'q-weekly-print', setValue: doneCount },
+          ]);
+          return next;
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: jobId,
+          description: 'Druck-Batch aktualisiert',
+        }
+      );
+    },
+
+    addPrintJob(job) {
+      persistAndSet(
+        (prev) => ({
+          ...prev,
+          printJobs: [
+            ...prev.printJobs,
+            {
+              ...job,
+              id: `print-${Date.now()}`,
+              tonerMode: 'sw_toner_spar',
+              done: false,
+            },
+          ],
+        }),
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: 'printJobs',
+          description: `Neuer Druckauftrag: ${job.title}`,
+        }
+      );
+    },
+
+    updateWochenblatt(weekNumber, updated) {
+      persistAndSet(
+        (prev) => ({
+          ...prev,
+          wochenblaetter: {
+            ...prev.wochenblaetter,
+            [weekNumber]: {
+              ...updated,
+              lastModifiedInApp: new Date().toISOString(),
+            },
+          },
+        }),
+        {
+          actionType: 'sync_google_doc',
+          targetKey: `wochenblatt-${weekNumber}`,
+          description: `Wochenblatt KW ${weekNumber} bearbeitet`,
+        }
+      );
+    },
+
+    moveCarryOverToNextWeek(fromWeek, rowId) {
+      persistAndSet((prev) => {
+        const sourceWb = prev.wochenblaetter[fromWeek];
+        if (!sourceWb) return prev;
+
+        const targetRow = sourceWb.gaRows.find((r) => r.id === rowId);
+        if (!targetRow) return prev;
+
+        const updatedSource: WochenblattDocument = {
+          ...sourceWb,
+          gaRows: sourceWb.gaRows.filter((r) => r.id !== rowId),
+          carryOverSourceCount: Math.max(0, sourceWb.carryOverSourceCount - 1),
+          lastModifiedInApp: new Date().toISOString(),
+        };
+
+        const toWeek = fromWeek + 1;
+        const existingTarget = prev.wochenblaetter[toWeek];
+        const nextWochenblaetter = {
+          ...prev.wochenblaetter,
+          [fromWeek]: updatedSource,
+        };
+
+        if (existingTarget) {
+          nextWochenblaetter[toWeek] = {
+            ...existingTarget,
+            gaRows: [
+              ...existingTarget.gaRows,
+              { ...targetRow, id: `${rowId}-moved-${toWeek}`, isCarryOver: true },
+            ],
+            carryOverSourceCount: existingTarget.carryOverSourceCount + 1,
+            lastModifiedInApp: new Date().toISOString(),
+          };
+        }
+
+        return {
+          ...prev,
+          wochenblaetter: nextWochenblaetter,
+        };
+      });
+      get().showToast(`Auftrag in KW ${fromWeek + 1} verschoben.`);
+    },
+
+    setAutomationRuleMode(ruleId, mode) {
+      persistAndSet((prev) => ({
+        ...prev,
+        automationRules: prev.automationRules.map((r) =>
+          r.id === ruleId ? { ...r, mode } : r
+        ),
+      }));
+    },
+
+    toggleAutomationRuleEnabled(ruleId) {
+      persistAndSet((prev) => ({
+        ...prev,
+        automationRules: prev.automationRules.map((r) =>
+          r.id === ruleId ? { ...r, enabled: !r.enabled } : r
+        ),
+      }));
+    },
+
+    approveProposal(proposalId) {
+      const sound = get().state.meta.soundEnabled;
+      const proposal = get().state.proposals.find((p) => p.id === proposalId);
+      playSubtleCheckSound(sound, 'complete');
+      if (proposal?.payload.type === 'week_close') {
+        triggerSubtleConfetti();
+      }
+
+      persistAndSet(
+        (prev) => {
+          const withSnap = pushUndoSnapshot(
+            prev,
+            proposal?.title || 'Automations-Freigabe'
+          );
+          const snapId = withSnap.undoHistory[0]?.id;
+          let next = confirmAutomationProposal(withSnap, proposalId);
+          if (snapId && next.automationLogs[0]) {
+            next.automationLogs = [
+              { ...next.automationLogs[0], undoSnapshotId: snapId },
+              ...next.automationLogs.slice(1),
+            ];
+          }
+          next = awardXp(next, 25);
+          if (proposal?.payload.type === 'week_close') {
+            next = {
+              ...next,
+              gamification: {
+                ...next.gamification,
+                streakWeeks: next.gamification.streakWeeks + 1,
+              },
+            };
+          }
+          return next;
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: proposalId,
+          description: `Automations-Vorschlag freigegeben (${proposal?.title || proposalId})`,
+        }
+      );
+      get().showToast('Automation per 1-Klick-Freigabe ausgeführt.');
+    },
+
+    dismissProposal(proposalId) {
+      persistAndSet((prev) => ({
+        ...prev,
+        proposals: prev.proposals.filter((p) => p.id !== proposalId),
+      }));
+    },
+
+    triggerWeekClose() {
+      const prevWeek = get().state.meta.currentWeekNumber;
+      const rule2 = get().state.automationRules.find((r) => r.id === 'week_close');
+      const sound = get().state.meta.soundEnabled;
+
+      persistAndSet(
+        (prev) => {
+          const base =
+            rule2?.mode === 'auto'
+              ? pushUndoSnapshot(prev, `Wochenabschluss KW ${prevWeek}`)
+              : prev;
+          const snapId = base.undoHistory[0]?.id;
+          let next = triggerWeekCloseRule(base);
+          if (next.meta.currentWeekNumber > prevWeek) {
+            playSubtleCheckSound(sound, 'complete');
+            triggerSubtleConfetti();
+            next = awardXp(next, 60);
+            next.gamification.streakWeeks += 1;
+            if (snapId && next.automationLogs[0]) {
+              next.automationLogs = [
+                { ...next.automationLogs[0], undoSnapshotId: snapId },
+                ...next.automationLogs.slice(1),
+              ];
+            }
+          }
+          return next;
+        },
+        {
+          actionType: 'sync_google_doc',
+          targetKey: `week-close-${prevWeek}`,
+          description: `Wochenabschluss KW ${prevWeek}`,
+        }
+      );
+
+      if (rule2?.mode === 'auto') {
+        set({ studioWeekNumber: prevWeek + 1 });
+        get().showToast(`KW ${prevWeek} abgeschlossen & KW ${prevWeek + 1} aktiviert (+60 XP).`);
+      } else {
+        get().showToast('Wochenabschluss-Vorschlag zur 1-Klick-Freigabe erstellt.');
+      }
+    },
+
+    updateRuleSettings(patch) {
+      persistAndSet((prev) => {
+        const updated: CockpitState = {
+          ...prev,
+          ruleSettings: { ...prev.ruleSettings, ...patch },
+        };
+        return runExam14DayRadarRule(updated);
+      });
+      get().showToast('Regel-Bedingungen aktualisiert.');
+    },
+
+    addCustomRule(rule) {
+      persistAndSet((prev) => ({
+        ...prev,
+        customRules: [
+          ...prev.customRules,
+          { ...rule, id: `crule-${Date.now()}` },
+        ],
+      }));
+      get().showToast(`Eigene Regel «${rule.name}» gespeichert.`);
+    },
+
+    toggleCustomRule(ruleId) {
+      persistAndSet((prev) => ({
+        ...prev,
+        customRules: prev.customRules.map((r) =>
+          r.id === ruleId ? { ...r, enabled: !r.enabled } : r
+        ),
+      }));
+    },
+
+    setCustomRuleMode(ruleId, mode) {
+      persistAndSet((prev) => ({
+        ...prev,
+        customRules: prev.customRules.map((r) =>
+          r.id === ruleId ? { ...r, mode } : r
+        ),
+      }));
+    },
+
+    deleteCustomRule(ruleId) {
+      persistAndSet((prev) => ({
+        ...prev,
+        customRules: prev.customRules.filter((r) => r.id !== ruleId),
+      }));
+    },
+
+    runCustomRuleNow(ruleId) {
+      const rule = get().state.customRules.find((r) => r.id === ruleId);
+      if (!rule) return;
+      let didTrigger = false;
+      persistAndSet((prev) => {
+        const res = evaluateCustomRule(prev, rule);
+        didTrigger = res.triggered;
+        return res.nextState;
+      });
+      if (didTrigger) {
+        get().showToast(
+          rule.mode === 'auto'
+            ? `Regel «${rule.name}» direkt ausgeführt.`
+            : `Vorschlag für Regel «${rule.name}» erstellt.`
+        );
+      } else {
+        get().showToast(`Bedingung für «${rule.name}» aktuell nicht erfüllt.`);
+      }
+    },
+
+    undoAction(snapshotId) {
+      persistAndSet((prev) => applyUndoSnapshot(prev, snapshotId));
+      get().showToast('Aktion rückgängig gemacht.');
+    },
+
+    toggleExamMilestone(examId, step) {
+      const sound = get().state.meta.soundEnabled;
+      playSubtleCheckSound(sound, 'tick');
+      persistAndSet(
+        (prev) => ({
+          ...prev,
+          exams: prev.exams.map((ex) => {
+            if (ex.id !== examId) return ex;
+            return {
+              ...ex,
+              milestones: ex.milestones.map((m) =>
+                m.step === step ? { ...m, done: !m.done } : m
+              ),
+            };
+          }),
+        }),
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: examId,
+          description: `Prüfungs-Meilenstein ${step} aktualisiert`,
+        }
+      );
+    },
+
+    toggleExamSignature(examId, studentId) {
+      const sound = get().state.meta.soundEnabled;
+      playSubtleCheckSound(sound, 'tick');
+      persistAndSet(
+        (prev) => ({
+          ...prev,
+          exams: prev.exams.map((ex) => {
+            if (ex.id !== examId) return ex;
+            return {
+              ...ex,
+              signatures: {
+                ...ex.signatures,
+                [studentId]: !ex.signatures[studentId],
+              },
+            };
+          }),
+        }),
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: `${examId}-sig-${studentId}`,
+          description: 'Unterschriften-Rücklauf aktualisiert',
+        }
+      );
+    },
+
+    addOrUpdateExamMakeup(examId, studentId, status, scheduledDate, note) {
+      persistAndSet(
+        (prev) => ({
+          ...prev,
+          exams: prev.exams.map((ex) => {
+            if (ex.id !== examId) return ex;
+            const exists = ex.absences.some((a) => a.studentId === studentId);
+            const nextAbsences = exists
+              ? ex.absences.map((a) =>
+                  a.studentId === studentId
+                    ? { ...a, status, scheduledDate, note }
+                    : a
+                )
+              : [
+                  ...ex.absences,
+                  { studentId, status, scheduledDate, note },
+                ];
+            return { ...ex, absences: nextAbsences };
+          }),
+        }),
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: `${examId}-makeup-${studentId}`,
+          description: 'Absenzen-/Nachhol-Status aktualisiert',
+        }
+      );
+    },
+
+    removeExamMakeup(examId, studentId) {
+      persistAndSet((prev) => ({
+        ...prev,
+        exams: prev.exams.map((ex) =>
+          ex.id === examId
+            ? {
+                ...ex,
+                absences: ex.absences.filter((a) => a.studentId !== studentId),
+              }
+            : ex
+        ),
+      }));
+    },
+
+    setWeeklyCheckMark(weekNumber, studentId, mark) {
+      const sound = get().state.meta.soundEnabled;
+      playSubtleCheckSound(sound, 'tick');
+      persistAndSet(
+        (prev) => {
+          const weekMap = { ...(prev.weeklyChecks[weekNumber] || {}) };
+          weekMap[studentId] = mark;
+          const completedCount = Object.values(weekMap).filter(Boolean).length;
+          let next: CockpitState = {
+            ...prev,
+            weeklyChecks: {
+              ...prev.weeklyChecks,
+              [weekNumber]: weekMap,
+            },
+          };
+          next = awardXp(next, 2, [
+            { id: 'q-weekly-check', setValue: completedCount },
+          ]);
+          return next;
+        },
+        {
+          actionType: 'sync_sheet_friday_check',
+          targetKey: `friday-check-kw${weekNumber}`,
+          description: `Freitags-Check KW ${weekNumber} aktualisiert`,
+        }
+      );
+    },
+
+    markAllRemainingOk(weekNumber) {
+      const sound = get().state.meta.soundEnabled;
+      playSubtleCheckSound(sound, 'complete');
+      persistAndSet(
+        (prev) => {
+          const weekMap = { ...(prev.weeklyChecks[weekNumber] || {}) };
+          for (const s of prev.students) {
+            if (!weekMap[s.id]) {
+              weekMap[s.id] = 'OK';
+            }
+          }
+          let next: CockpitState = {
+            ...prev,
+            weeklyChecks: {
+              ...prev.weeklyChecks,
+              [weekNumber]: weekMap,
+            },
+          };
+          next = awardXp(next, 20, [
+            { id: 'q-weekly-check', setValue: prev.students.length },
+          ]);
+          return next;
+        },
+        {
+          actionType: 'sync_sheet_friday_check',
+          targetKey: `friday-check-kw${weekNumber}`,
+          description: `Freitags-Check KW ${weekNumber} komplett erfasst`,
+        }
+      );
+      get().showToast('Alle offenen Kinder auf «OK» gesetzt.');
+    },
+
+    updateParentTalk(studentId, patch) {
+      persistAndSet(
+        (prev) => {
+          const current = prev.parentTalks[studentId] || {
+            studentId,
+            status: 'open' as const,
+            sentences: '',
+          };
+          return {
+            ...prev,
+            parentTalks: {
+              ...prev.parentTalks,
+              [studentId]: {
+                ...current,
+                ...patch,
+                updatedAt: new Date().toISOString(),
+              },
+            },
+          };
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: `parent-talk-${studentId}`,
+          description: `Elterngespräch-Rückmeldung (${studentId}) aktualisiert`,
+        }
+      );
+    },
+
+    toggleSabinaHandover(id) {
+      const sound = get().state.meta.soundEnabled;
+      playSubtleCheckSound(sound, 'tick');
+      persistAndSet(
+        (prev) => ({
+          ...prev,
+          sabinaHandovers: prev.sabinaHandovers.map((h) =>
+            h.id === id ? { ...h, done: !h.done } : h
+          ),
+        }),
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: id,
+          description: 'Übergabe an Sabina aktualisiert',
+        }
+      );
+    },
+
+    addSabinaHandover(title, dueDate, note) {
+      persistAndSet(
+        (prev) => ({
+          ...prev,
+          sabinaHandovers: [
+            {
+              id: `sab-${Date.now()}`,
+              title,
+              dueDate,
+              done: false,
+              note,
+            },
+            ...prev.sabinaHandovers,
+          ],
+        }),
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: 'sabinaHandovers',
+          description: `Neue Übergabe an Sabina: ${title}`,
+        }
+      );
+    },
+
+    deleteSabinaHandover(id) {
+      persistAndSet((prev) => ({
+        ...prev,
+        sabinaHandovers: prev.sabinaHandovers.filter((h) => h.id !== id),
+      }));
+    },
+
+    updateExamMaxPoints(examId, maxPoints) {
+      const safeMax = Math.max(1, maxPoints);
+      persistAndSet((prev) => {
+        const sheet = prev.gradeSheets[examId] || {
+          examId,
+          maxPoints: safeMax,
+          entries: {},
+        };
+        return {
+          ...prev,
+          gradeSheets: {
+            ...prev.gradeSheets,
+            [examId]: { ...sheet, maxPoints: safeMax },
+          },
+        };
+      });
+    },
+
+    setStudentExamPoints(examId, studentId, points, absent) {
+      persistAndSet(
+        (prev) => {
+          const sheet = prev.gradeSheets[examId] || {
+            examId,
+            maxPoints: 20,
+            entries: {},
+          };
+          const prevEntry = sheet.entries[studentId] || {
+            studentId,
+            achievedPoints: null,
+          };
+          return {
+            ...prev,
+            gradeSheets: {
+              ...prev.gradeSheets,
+              [examId]: {
+                ...sheet,
+                entries: {
+                  ...sheet.entries,
+                  [studentId]: {
+                    studentId,
+                    achievedPoints: absent ? null : points,
+                    absent: absent ?? prevEntry.absent,
+                  },
+                },
+              },
+            },
+          };
+        },
+        {
+          actionType: 'sync_sheet_grades',
+          targetKey: examId,
+          description: `Prüfungspunkte aktualisiert (${examId})`,
+        }
+      );
+    },
+
+    async exportGradesToDrive(examId) {
+      const { state } = get();
+      const exam = state.exams.find((e) => e.id === examId);
+      const sheet = state.gradeSheets[examId];
+      if (!exam || !sheet) return;
+
+      if (state.meta.mode === 'demo') {
+        persistAndSet((prev) => ({
+          ...prev,
+          gradeSheets: {
+            ...prev.gradeSheets,
+            [examId]: {
+              ...prev.gradeSheets[examId],
+              lastExportedAt: new Date().toISOString(),
+            },
+          },
+        }));
+        get().showToast(
+          `Demo-Export: Noten für «${exam.title}» (${exam.weight}×) für Tab Pruefungen_und_Noten vorbereitet.`
+        );
+        return;
+      }
+
+      const sheetRecord = state.sync.fileRegistry.beurteilung_sheet;
+      if (!sheetRecord) {
+        get().showToast(
+          'Bitte zuerst unter Drive & Einstellungen mit Google Drive verbinden.'
+        );
+        return;
+      }
+
+      set({ isSyncing: true });
+      try {
+        let token = getValidGoogleToken();
+        if (!token) {
+          const res = await requestGoogleOAuthToken(state.meta.googleClientId);
+          token = res.accessToken;
+        }
+        const count = await syncGradesToSheet({
+          spreadsheetId: sheetRecord.fileId,
+          accessToken: token,
+          exam,
+          sheet,
+          students: state.students,
+        });
+        persistAndSet((prev) => ({
+          ...prev,
+          gradeSheets: {
+            ...prev.gradeSheets,
+            [examId]: {
+              ...prev.gradeSheets[examId],
+              lastExportedAt: new Date().toISOString(),
+            },
+          },
+        }));
+        set({ isSyncing: false });
+        get().showToast(
+          `${count} Einträge in Tab «Pruefungen_und_Noten» exportiert.`
+        );
+      } catch (err) {
+        set({ isSyncing: false });
+        get().showToast(
+          err instanceof Error ? err.message : 'Sheets-Export fehlgeschlagen.'
+        );
+      }
+    },
+
+    async connectAndDiscoverDrive() {
+      const { state } = get();
+      set({ isSyncing: true });
+      try {
+        let token = getValidGoogleToken();
+        if (!token) {
+          const res = await requestGoogleOAuthToken(state.meta.googleClientId);
+          token = res.accessToken;
+        }
+        const discovered = await discoverDriveWorkspace(
+          state.meta.rootFolderId,
+          token
+        );
+        set((store) => {
+          const nextState: CockpitState = {
+            ...store.state,
+            meta: {
+              ...store.state.meta,
+              mode: 'live',
+            },
+            sync: {
+              ...store.state.sync,
+              lastSyncedAt: new Date().toISOString(),
+              fileRegistry: {
+                ...store.state.sync.fileRegistry,
+                ...discovered.fileRegistry,
+              },
+            },
+          };
+          nextState.sync.status = computeSyncStatus(nextState, store.browserOnline);
+          saveStateToOfflineDb(nextState).catch(() => {});
+          return {
+            state: nextState,
+            isSyncing: false,
+            planungFolderId: discovered.planungFolderId,
+            wochenblattFolderId: discovered.wochenblattFolderId,
+            driveFolderLinks: discovered.folderLinks,
+          };
+        });
+        const count = Object.keys(discovered.fileRegistry).length;
+        get().showToast(
+          `Google Drive verbunden: ${count} Zieldatei(en) automatisch erkannt.`
+        );
+      } catch (err) {
+        set({ isSyncing: false });
+        get().showToast(
+          err instanceof Error
+            ? err.message
+            : 'Drive-Verbindung fehlgeschlagen.'
+        );
+      }
+    },
+
+    async syncWochenblattToDrive(weekNumber) {
+      const { state, browserOnline, wochenblattFolderId } = get();
+      if (state.meta.mode === 'demo') {
+        get().showToast(
+          `Demo-Vorschau: Google Docs API Requests für KW ${weekNumber} generiert (kein Drive-Schreibzugriff im Demo-Modus).`
+        );
+        return;
+      }
+      if (state.meta.simulateOffline || !browserOnline) {
+        persistAndSet((prev) => prev, {
+          actionType: 'sync_google_doc',
+          targetKey: `wochenblatt-${weekNumber}`,
+          description: `Wochenblatt KW ${weekNumber} in Google Docs schreiben`,
+        });
+        get().showToast('Offline erkannt: Wochenblatt-Sync in Offline-Queue gespeichert.');
+        return;
+      }
+
+      set({ isSyncing: true });
+      try {
+        let token = getValidGoogleToken();
+        if (!token) {
+          const res = await requestGoogleOAuthToken(state.meta.googleClientId);
+          token = res.accessToken;
+        }
+        const result = await syncWochenblattToGoogleDoc({
+          state,
+          weekNumber,
+          accessToken: token,
+          wochenblattFolderId,
+        });
+        if (result.conflict) {
+          const conflict = result.conflict;
+          set((store) => {
+            const next: CockpitState = {
+              ...store.state,
+              sync: {
+                ...store.state.sync,
+                status: 'conflict',
+                conflicts: [conflict, ...store.state.sync.conflicts],
+              },
+            };
+            saveStateToOfflineDb(next).catch(() => {});
+            return {
+              state: next,
+              isSyncing: false,
+              activeConflictId: conflict.id,
+            };
+          });
+          get().showToast('Konfliktschutz ausgelöst: Dokument wurde in Drive geändert.');
+          return;
+        }
+        if (result.record) {
+          const rec = result.record;
+          set((store) => {
+            const next: CockpitState = {
+              ...store.state,
+              sync: {
+                ...store.state.sync,
+                lastSyncedAt: new Date().toISOString(),
+                fileRegistry: {
+                  ...store.state.sync.fileRegistry,
+                  wochenblatt: rec,
+                },
+              },
+            };
+            next.sync.status = computeSyncStatus(next, store.browserOnline);
+            saveStateToOfflineDb(next).catch(() => {});
+            return { state: next, isSyncing: false };
+          });
+          get().showToast(`Wochenblatt KW ${weekNumber} sauber in Google Docs gespeichert.`);
+        }
+      } catch (err) {
+        set({ isSyncing: false });
+        get().showToast(
+          err instanceof Error ? err.message : 'Google Docs Sync fehlgeschlagen.'
+        );
+      }
+    },
+
+    async flushOfflineQueue() {
+      const { state, browserOnline, planungFolderId } = get();
+      if (state.meta.simulateOffline || !browserOnline) {
+        get().showToast('Keine Verbindung – Queue wartet bis zur nächsten Synchronisation.');
+        return;
+      }
+      if (state.meta.mode === 'demo') {
+        persistAndSet((prev) => ({
+          ...prev,
+          sync: {
+            ...prev.sync,
+            offlineQueue: [],
+            lastSyncedAt: new Date().toISOString(),
+          },
+        }));
+        get().showToast('Demo-Queue erfolgreich geleert und synchronisiert.');
+        return;
+      }
+
+      set({ isSyncing: true });
+      try {
+        let token = getValidGoogleToken();
+        if (!token) {
+          const res = await requestGoogleOAuthToken(state.meta.googleClientId);
+          token = res.accessToken;
+        }
+        const res = await flushLiveSyncQueue({
+          state,
+          accessToken: token,
+          planungFolderId,
+        });
+        set((store) => {
+          const next: CockpitState = {
+            ...store.state,
+            observations: store.state.observations.map((o) =>
+              res.syncedObservationIds.includes(o.id)
+                ? { ...o, syncedToSheet: true }
+                : o
+            ),
+            sync: {
+              ...store.state.sync,
+              offlineQueue: [],
+              lastSyncedAt: new Date().toISOString(),
+              fileRegistry: res.updatedStateRecord
+                ? {
+                    ...store.state.sync.fileRegistry,
+                    cockpit_state: res.updatedStateRecord,
+                  }
+                : store.state.sync.fileRegistry,
+            },
+          };
+          next.sync.status = computeSyncStatus(next, store.browserOnline);
+          saveStateToOfflineDb(next).catch(() => {});
+          saveQueueToOfflineDb([]).catch(() => {});
+          return { state: next, isSyncing: false };
+        });
+        get().showToast('Alle ausstehenden Änderungen mit Google Drive synchronisiert.');
+      } catch (err) {
+        set({ isSyncing: false });
+        get().showToast(
+          err instanceof Error ? err.message : 'Queue-Sync fehlgeschlagen.'
+        );
+      }
+    },
+
+    simulateDemoConflict() {
+      const conflict: SyncConflict = {
+        id: `conflict-demo-${Date.now()}`,
+        fileKey: 'wochenblatt',
+        fileName: `Wochenblatt_KW${get().studioWeekNumber}_5Kl_Plaenke`,
+        fileId: 'demo-doc-id',
+        lastKnownModifiedTime: '2026-11-26T14:00:00.000Z',
+        driveModifiedTime: '2026-11-26T17:32:00.000Z',
+        driveSummary:
+          'Manuelle Änderung in Google Drive erkannt (17:32 Uhr): Hinweis im Feld «Wichtige Infos» wurde direkt im Doc ergänzt.',
+        cockpitSummary:
+          'Aktueller Cockpit-Entwurf mit Übertrag aus dem 30-Sek.-Debrief.',
+        detectedAt: new Date().toISOString(),
+      };
+
+      set((store) => {
+        const next: CockpitState = {
+          ...store.state,
+          sync: {
+            ...store.state.sync,
+            status: 'conflict',
+            conflicts: [conflict, ...store.state.sync.conflicts],
+          },
+        };
+        saveStateToOfflineDb(next).catch(() => {});
+        return { state: next, activeConflictId: conflict.id };
+      });
+    },
+
+    async resolveConflict(conflictId, strategy) {
+      const { state, wochenblattFolderId } = get();
+      const conflict = state.sync.conflicts.find((c) => c.id === conflictId);
+      if (!conflict) return;
+
+      if (state.meta.mode === 'live') {
+        const token = getValidGoogleToken();
+        if (token) {
+          if (strategy === 'use_cockpit') {
+            await syncWochenblattToGoogleDoc({
+              state,
+              weekNumber: get().studioWeekNumber,
+              accessToken: token,
+              wochenblattFolderId,
+              forceOverwrite: true,
+            });
+          } else if (strategy === 'create_copy') {
+            await resolveConflictWithCopy({ conflict, accessToken: token });
+          }
+        }
+      }
+
+      const labels = {
+        use_drive: 'Manuelle Änderung aus Google Drive übernommen.',
+        use_cockpit: 'Dokument mit dem aktuellen Cockpit-Stand überschrieben.',
+        create_copy: 'Sichere Kopie in Google Drive erstellt (Original unverändert).',
+      };
+
+      persistAndSet((prev) => {
+        const remaining = prev.sync.conflicts.filter((c) => c.id !== conflictId);
+        return {
+          ...prev,
+          automationLogs: [
+            {
+              id: `log-conf-${Date.now()}`,
+              timestamp: new Date().toISOString(),
+              ruleId: 'sync',
+              summary: `Konflikt gelöst (${conflict.fileName}): ${labels[strategy]}`,
+              mode: 'manual',
+            },
+            ...prev.automationLogs,
+          ],
+          sync: {
+            ...prev.sync,
+            conflicts: remaining,
+            lastSyncedAt: new Date().toISOString(),
+          },
+        };
+      });
+      set({ activeConflictId: null });
+      get().showToast(labels[strategy]);
+    },
+  };
+});
