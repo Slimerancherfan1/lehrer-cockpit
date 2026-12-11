@@ -1,6 +1,10 @@
+import { useMemo, useState } from 'react';
 import {
+  ArrowRight,
   CalendarCheck,
   Calculator,
+  CheckCircle2,
+  ChevronDown,
   ClipboardList,
   FileText,
   GraduationCap,
@@ -15,7 +19,13 @@ import {
 } from 'lucide-react';
 import type { CockpitState, NavTabId } from '../../types/cockpit';
 import { auditGrobplanung } from '../../services/planning/planningAudit';
+import {
+  buildNathinGuideQueue,
+  type NathinGuideAction,
+  type NathinGuidePriority,
+} from '../../services/guide/nathinGuide';
 import { isTaskOverdue } from '../../utils/swissDate';
+import { NathinMascotSvg } from './NathinBanner';
 
 interface NavItem {
   id: NavTabId;
@@ -25,17 +35,36 @@ interface NavItem {
   badgeAlert?: boolean;
 }
 
+const SIDEBAR_PRIORITY_STYLES: Record<
+  NathinGuidePriority,
+  { badge: string; dot: string }
+> = {
+  critical: { badge: 'bg-red-600 text-white', dot: 'bg-red-500' },
+  high: { badge: 'bg-amber-600 text-white', dot: 'bg-amber-500' },
+  medium: { badge: 'bg-sky-700 text-white', dot: 'bg-sky-500' },
+  low: { badge: 'bg-stone-700 text-white', dot: 'bg-stone-400' },
+};
+
 export function Sidebar({
   activeTab,
   onSelect,
   onOpenSubstitution,
+  onSelectGuideAction,
+  onToggleNathin,
   state,
 }: {
   activeTab: NavTabId;
   onSelect: (tab: NavTabId) => void;
   onOpenSubstitution: () => void;
+  onSelectGuideAction: (action: NathinGuideAction) => void;
+  onToggleNathin: () => void;
   state: CockpitState;
 }) {
+  const [nathinOpen, setNathinOpen] = useState(false);
+
+  const nathinQueue = useMemo(() => buildNathinGuideQueue(state), [state]);
+  const topNathinPriority: NathinGuidePriority = nathinQueue[0]?.priority ?? 'low';
+
   const overdueCount = state.pendingTasks.filter((t) =>
     isTaskOverdue(t.dueDate, state.meta.activeDemoDate, t.status)
   ).length;
@@ -165,8 +194,8 @@ export function Sidebar({
   );
 
   return (
-    <aside className="no-print hidden w-64 shrink-0 flex-col justify-between border-r border-stone-200 bg-white px-3.5 py-5 dark:border-slate-800 dark:bg-slate-900 lg:flex">
-      <div>
+    <aside className="no-print hidden w-64 shrink-0 flex-col justify-between overflow-y-auto border-r border-stone-200 bg-white px-3.5 py-5 dark:border-slate-800 dark:bg-slate-900 lg:flex">
+      <div className="min-h-0">
         <div className="mb-4 px-2">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-stone-900 text-sm font-bold text-white dark:bg-amber-500 dark:text-stone-950">
@@ -181,6 +210,106 @@ export function Sidebar({
               </p>
             </div>
           </div>
+        </div>
+
+        {/* Aufklappbares Nathin-Guide Menü direkt in der Sidebar */}
+        <div className="mb-3 rounded-xl border border-stone-200 bg-paper/80 dark:border-slate-800 dark:bg-slate-950/70">
+          <button
+            type="button"
+            onClick={() => setNathinOpen((o) => !o)}
+            aria-expanded={nathinOpen}
+            className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left transition hover:bg-stone-100/80 dark:hover:bg-slate-800/60 rounded-xl"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="shrink-0 rounded-md bg-white p-0.5 shadow-xs dark:bg-slate-800">
+                <NathinMascotSvg className="h-7 w-7" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-bold leading-tight text-ink dark:text-white">
+                  Nathin-Guide
+                </p>
+                <p className="truncate text-[11px] text-stone-500 dark:text-slate-400">
+                  {nathinQueue.length === 0
+                    ? 'Alles im grünen Bereich'
+                    : `#1: ${nathinQueue[0].badgeLabel}`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              {nathinQueue.length === 0 ? (
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <span
+                  className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none ${SIDEBAR_PRIORITY_STYLES[topNathinPriority].badge}`}
+                >
+                  {nathinQueue.length}
+                </span>
+              )}
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-stone-400 transition-transform ${
+                  nathinOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </div>
+          </button>
+
+          {nathinOpen && (
+            <div className="border-t border-stone-200 dark:border-slate-800">
+              {nathinQueue.length === 0 ? (
+                <p className="px-3 py-2.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                  Alle Pendenzen, Prüfungs-Checks und Feinplanungen stehen auf grün.
+                </p>
+              ) : (
+                <div className="max-h-60 divide-y divide-stone-200/70 overflow-y-auto dark:divide-slate-800">
+                  {nathinQueue.map((item, idx) => {
+                    const pStyle = SIDEBAR_PRIORITY_STYLES[item.priority];
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectGuideAction(item);
+                          setNathinOpen(false);
+                        }}
+                        className="flex w-full items-start gap-2 px-2.5 py-2 text-left transition hover:bg-white dark:hover:bg-slate-800/80"
+                      >
+                        <span className="mt-0.5 shrink-0 font-mono text-[10px] font-bold text-stone-400 dark:text-slate-500">
+                          #{idx + 1}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${pStyle.dot}`}
+                            />
+                            <span className="truncate text-[10px] font-bold uppercase tracking-wide text-stone-600 dark:text-slate-300">
+                              {item.badgeLabel}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug font-medium text-ink dark:text-slate-200">
+                            {item.message}
+                          </p>
+                        </div>
+                        <ArrowRight className="mt-1 h-3 w-3 shrink-0 text-stone-400" />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="border-t border-stone-200 px-2.5 py-1.5 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={onToggleNathin}
+                  className="w-full rounded-md px-2 py-1 text-center text-[11px] font-medium text-stone-600 transition hover:bg-stone-200/70 hover:text-ink dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                >
+                  {state.meta.showNathin
+                    ? 'Banner oben ausblenden'
+                    : 'Banner oben einblenden'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <nav className="space-y-3" aria-label="Hauptnavigation">

@@ -1,11 +1,23 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, CheckCircle2, EyeOff, SkipForward, Sparkles } from 'lucide-react';
-import type { CockpitState } from '../../types/cockpit';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  ChevronDown,
+  EyeOff,
+  ListChecks,
+  RotateCcw,
+  SkipForward,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import type { CockpitState, NavTabId } from '../../types/cockpit';
 import {
   buildNathinGuideQueue,
   type NathinGuideAction,
   type NathinGuidePriority,
 } from '../../services/guide/nathinGuide';
+
+export const NATHIN_AUTO_RESET_MS = 15_000;
 
 export function NathinMascotSvg({ className = 'h-12 w-12' }: { className?: string }) {
   return (
@@ -66,22 +78,22 @@ const PRIORITY_STYLES: Record<
   }
 > = {
   critical: {
-    card: 'border-red-300 bg-red-50/85 hover:bg-red-50 dark:border-red-800/80 dark:bg-red-950/35 dark:hover:bg-red-950/50',
+    card: 'border-red-300 bg-red-50/85 dark:border-red-800/80 dark:bg-red-950/35',
     badge: 'bg-red-600 text-white',
     cta: 'bg-red-700 text-white hover:bg-red-800',
   },
   high: {
-    card: 'border-amber-300 bg-amber-50/85 hover:bg-amber-50 dark:border-amber-800/80 dark:bg-amber-950/35 dark:hover:bg-amber-950/50',
+    card: 'border-amber-300 bg-amber-50/85 dark:border-amber-800/80 dark:bg-amber-950/35',
     badge: 'bg-amber-600 text-white',
     cta: 'bg-stone-900 text-white hover:bg-stone-800 dark:bg-amber-500 dark:text-stone-950',
   },
   medium: {
-    card: 'border-sky-300 bg-sky-50/80 hover:bg-sky-50 dark:border-sky-800/80 dark:bg-sky-950/35 dark:hover:bg-sky-950/50',
+    card: 'border-sky-300 bg-sky-50/80 dark:border-sky-800/80 dark:bg-sky-950/35',
     badge: 'bg-sky-700 text-white',
     cta: 'bg-sky-700 text-white hover:bg-sky-800',
   },
   low: {
-    card: 'border-stone-200 bg-white hover:bg-stone-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800',
+    card: 'border-stone-200 bg-white dark:border-slate-700 dark:bg-slate-900',
     badge: 'bg-stone-700 text-white',
     cta: 'bg-stone-900 text-white hover:bg-stone-800 dark:bg-amber-500 dark:text-stone-950',
   },
@@ -89,21 +101,76 @@ const PRIORITY_STYLES: Record<
 
 export function NathinBanner({
   state,
+  activeTab,
+  autoResetMs = NATHIN_AUTO_RESET_MS,
   onHide,
   onSelectGuideAction,
 }: {
   state: CockpitState;
+  activeTab?: NavTabId;
+  autoResetMs?: number;
   onHide: () => void;
   onSelectGuideAction: (action: NathinGuideAction) => void;
 }) {
   const queue = useMemo(() => buildNathinGuideQueue(state), [state]);
-  const [stepOffset, setStepOffset] = useState(0);
+  const queueSignature = useMemo(() => queue.map((a) => a.id).join('|'), [queue]);
 
+  const [stepOffset, setStepOffset] = useState(0);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [isHovered, setIsHovered] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  // Auto-Reset auf Punkt #1, sobald sich die Queue verändert (erledigt / neu / neu priorisiert)
   useEffect(() => {
-    if (stepOffset >= queue.length) {
+    setStepOffset(0);
+  }, [queueSignature]);
+
+  // Auto-Reset auf Punkt #1 und Menü schliessen bei Tab-Wechsel
+  useEffect(() => {
+    setStepOffset(0);
+    setMenuOpen(false);
+  }, [activeTab]);
+
+  // Auto-Reset nach Inaktivität, pausiert solange Menü offen oder Maus darüber
+  useEffect(() => {
+    if (stepOffset === 0 || menuOpen || isHovered) return;
+    const timer = window.setTimeout(() => {
       setStepOffset(0);
-    }
-  }, [queue.length, stepOffset]);
+    }, autoResetMs);
+    return () => window.clearTimeout(timer);
+  }, [stepOffset, menuOpen, isHovered, autoResetMs]);
+
+  // Auto-Reset bei Rückkehr in den Browser-Tab
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && !menuOpen) {
+        setStepOffset(0);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [menuOpen]);
+
+  // Menü bei Klick ausserhalb oder Escape schliessen
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [menuOpen]);
 
   if (!state.meta.showNathin) return null;
 
@@ -141,81 +208,241 @@ export function NathinBanner({
   const current = queue[safeIndex];
   const style = PRIORITY_STYLES[current.priority];
 
-  const handleOpenCurrent = () => {
-    onSelectGuideAction(current);
+  const handleOpenAction = (action: NathinGuideAction) => {
+    setMenuOpen(false);
+    setStepOffset(0);
+    onSelectGuideAction(action);
   };
 
   return (
     <div
-      role="button"
-      tabIndex={0}
-      onClick={handleOpenCurrent}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          handleOpenCurrent();
-        }
-      }}
-      className={`mb-5 flex cursor-pointer flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 shadow-xs transition active:scale-[0.995] ${style.card}`}
+      ref={containerRef}
+      className="relative mb-5"
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-3.5">
-        <div className="shrink-0 rounded-lg bg-white/90 p-1 shadow-xs dark:bg-slate-800">
-          <NathinMascotSvg className="h-10 w-10" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-stone-600 dark:text-slate-300">
-              <Sparkles className="h-3 w-3 text-amber-600 dark:text-amber-400" />
-              Nathin · Cockpit-Guide
-            </span>
-            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${style.badge}`}>
-              {current.badgeLabel}
-            </span>
-            <span className="font-mono text-[11px] font-semibold text-stone-500 dark:text-slate-400">
-              Punkt {safeIndex + 1} von {queue.length}
-            </span>
-          </div>
-          <p className="mt-0.5 text-sm font-semibold text-ink dark:text-slate-100">
-            {current.message}
-          </p>
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${style.cta}`}
-        >
-          <span>{current.ctaLabel}</span>
-          <ArrowRight className="h-3.5 w-3.5" />
-        </span>
-
-        {queue.length > 1 && (
+      <div
+        className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 shadow-xs transition ${style.card}`}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-3.5">
           <button
             type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setStepOffset((prev) => (prev + 1) % queue.length);
-            }}
-            title="Zum nächsten offenen Punkt springen"
+            onClick={() => setMenuOpen((o) => !o)}
+            aria-label="Nathin-Menü mit allen offenen Punkten öffnen"
+            aria-expanded={menuOpen}
+            aria-haspopup="menu"
+            title="Alle offenen Punkte anzeigen"
+            className="relative shrink-0 rounded-lg bg-white/90 p-1 shadow-xs transition hover:scale-105 focus:outline-none focus:ring-2 focus:ring-stone-400 dark:bg-slate-800"
+          >
+            <NathinMascotSvg className="h-10 w-10" />
+            <span
+              className={`absolute -top-1.5 -right-1.5 inline-flex min-w-[1.25rem] items-center justify-center rounded-full px-1 py-0.5 font-mono text-[10px] font-bold leading-none shadow-xs ${style.badge}`}
+            >
+              {queue.length}
+            </span>
+          </button>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setMenuOpen((o) => !o)}
+                className="inline-flex items-center gap-1.5 rounded-md px-1 py-0.5 -ml-1 text-left transition hover:bg-black/5 dark:hover:bg-white/10"
+              >
+                <Sparkles className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+                <span className="text-[11px] font-bold uppercase tracking-wider text-stone-600 dark:text-slate-300">
+                  Nathin · Cockpit-Guide
+                </span>
+                <span className="font-mono text-[11px] font-semibold text-stone-500 dark:text-slate-400">
+                  Punkt {safeIndex + 1} von {queue.length}
+                </span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 text-stone-500 transition-transform dark:text-slate-400 ${
+                    menuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${style.badge}`}>
+                {current.badgeLabel}
+              </span>
+
+              {safeIndex > 0 && (
+                <span className="rounded-full bg-stone-200/80 px-2 py-0.5 text-[10px] font-medium text-stone-600 dark:bg-slate-800 dark:text-slate-300">
+                  Vorschau · autom. zurück zu #1
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleOpenAction(current)}
+              className="mt-0.5 block w-full text-left text-sm font-semibold text-ink hover:underline dark:text-slate-100"
+            >
+              {current.message}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => handleOpenAction(current)}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${style.cta}`}
+          >
+            <span>{current.ctaLabel}</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMenuOpen((o) => !o)}
+            aria-expanded={menuOpen}
+            title="Alle offenen Pendenzen & Punkte im Menü ansehen"
             className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white/90 px-2.5 py-1.5 text-xs font-semibold text-stone-700 transition hover:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
           >
-            <SkipForward className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Nächster</span>
+            <ListChecks className="h-3.5 w-3.5" />
+            <span>Alle ({queue.length})</span>
+            <ChevronDown
+              className={`h-3 w-3 transition-transform ${menuOpen ? 'rotate-180' : ''}`}
+            />
           </button>
-        )}
 
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onHide();
-          }}
-          title="Nathin ausblenden (unter Einstellungen wieder einblendbar)"
-          className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1.5 text-xs text-stone-500 transition hover:bg-black/5 hover:text-stone-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-200"
-        >
-          <EyeOff className="h-3.5 w-3.5" />
-        </button>
+          {safeIndex > 0 && (
+            <button
+              type="button"
+              onClick={() => setStepOffset(0)}
+              title="Zurück zum dringendsten Punkt (#1)"
+              className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white/90 px-2.5 py-1.5 text-xs font-semibold text-stone-700 transition hover:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Dringendster</span>
+            </button>
+          )}
+
+          {queue.length > 1 && (
+            <button
+              type="button"
+              onClick={() => setStepOffset((prev) => (prev + 1) % queue.length)}
+              title="Zum nächsten offenen Punkt springen"
+              className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white/90 px-2.5 py-1.5 text-xs font-semibold text-stone-700 transition hover:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              <SkipForward className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Nächster</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onHide}
+            title="Nathin ausblenden (unter Einstellungen wieder einblendbar)"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1.5 text-xs text-stone-500 transition hover:bg-black/5 hover:text-stone-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-200"
+          >
+            <EyeOff className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
+
+      {menuOpen && (
+        <div
+          role="menu"
+          aria-label="Alle offenen Nathin-Punkte"
+          className="absolute inset-x-0 top-full z-30 mt-2 overflow-hidden rounded-xl border border-stone-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
+          <div className="flex items-center justify-between gap-3 border-b border-stone-200 bg-stone-50 px-4 py-2.5 dark:border-slate-800 dark:bg-slate-950">
+            <div className="flex items-center gap-2.5">
+              <NathinMascotSvg className="h-6 w-6 shrink-0" />
+              <div>
+                <p className="text-xs font-bold text-ink dark:text-white">
+                  Alle offenen Punkte ({queue.length})
+                </p>
+                <p className="text-[11px] text-stone-500 dark:text-slate-400">
+                  Nach Dringlichkeit sortiert — #1 ist am dringendsten
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-label="Menü schliessen"
+              onClick={() => setMenuOpen(false)}
+              className="rounded-md p-1 text-stone-500 transition hover:bg-stone-200 hover:text-stone-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="max-h-80 divide-y divide-stone-100 overflow-y-auto dark:divide-slate-800">
+            {queue.map((item, index) => {
+              const itemStyle = PRIORITY_STYLES[item.priority];
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => handleOpenAction(item)}
+                  className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition hover:bg-stone-50 dark:hover:bg-slate-800/70"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                          index === 0
+                            ? 'bg-stone-900 text-white dark:bg-amber-500 dark:text-stone-950'
+                            : 'bg-stone-200 text-stone-700 dark:bg-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        #{index + 1}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${itemStyle.badge}`}
+                      >
+                        {item.badgeLabel}
+                      </span>
+                      {index === 0 && (
+                        <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-semibold text-red-800 dark:bg-red-950/60 dark:text-red-300">
+                          Dringendster
+                        </span>
+                      )}
+                      {index === safeIndex && safeIndex > 0 && (
+                        <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-semibold text-sky-800 dark:bg-sky-950/60 dark:text-sky-300">
+                          Aktuell im Banner
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs font-medium text-ink dark:text-slate-100">
+                      {item.message}
+                    </p>
+                  </div>
+
+                  <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-stone-700 dark:text-amber-400">
+                    <span className="hidden sm:inline">{item.ctaLabel}</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {safeIndex > 0 && (
+            <div className="flex items-center justify-between border-t border-stone-200 bg-stone-50 px-4 py-2 dark:border-slate-800 dark:bg-slate-950">
+              <span className="text-[11px] text-stone-500 dark:text-slate-400">
+                Aktuelle Banner-Vorschau: #{safeIndex + 1} von {queue.length}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setStepOffset(0);
+                  setMenuOpen(false);
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-stone-700 transition hover:bg-stone-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Banner auf #1 zurücksetzen
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

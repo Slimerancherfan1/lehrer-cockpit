@@ -74,6 +74,8 @@ export function App() {
         activeTab={activeTab}
         onSelect={store.setActiveTab}
         onOpenSubstitution={() => store.setSubstitutionOpen(true)}
+        onSelectGuideAction={store.navigateWithGuide}
+        onToggleNathin={store.toggleNathin}
         state={state}
       />
 
@@ -97,6 +99,7 @@ export function App() {
           <div className="no-print">
             <NathinBanner
               state={state}
+              activeTab={activeTab}
               onHide={store.toggleNathin}
               onSelectGuideAction={store.navigateWithGuide}
             />

@@ -41,8 +41,9 @@ Wenn du in einem neuen Chat direkt weiterarbeiten möchtest, kopiere einfach die
    - Direkt-Sprung aus jeder `LessonCard.tsx` in den Live-Modus.
 
 3. **Nathin als interaktiver KI-Cockpit-Guide**
-   - `src/services/guide/nathinGuide.ts` & `src/components/layout/NathinBanner.tsx`: Priorisiert automatisch alle offenen Aufgaben (Drive-Konflikte → überfällige Pendenzen → 1-Klick-Vorschläge → Prüfungs-Stoff-Garantie & Nachholtermine → ungeprüfte Feinplanungen → Grobplanungs-Lücken → Druck-Batch → Sabina-Übergaben → Freitags-Check).
-   - Ein Klick auf das Banner leitet direkt zum nächsten Punkt (`Punkt X von Y`); mit **«Nächster»** kann durchgeschaltet werden; in `PendenzenView.tsx` wird die überfällige Pendenz automatisch angesteuert und hervorgehoben.
+   - `src/services/guide/nathinGuide.ts`, `src/components/layout/NathinBanner.tsx` & `src/components/layout/Sidebar.tsx`: Priorisiert automatisch alle offenen Aufgaben (Drive-Konflikte → überfällige Pendenzen → 1-Klick-Vorschläge → Prüfungs-Stoff-Garantie & Nachholtermine → ungeprüfte Feinplanungen → Grobplanungs-Lücken → Druck-Batch → Sabina-Übergaben → Freitags-Check).
+   - Ein Klick auf die Meldung bzw. den CTA leitet direkt zum angezeigten Punkt (`Punkt X von Y`); mit **«Nächster»** kann vorgeblättert werden. Nathin resettet sich automatisch nach 15 Sek. Inaktivität, bei Tab-/Seitenwechsel, bei Rückkehr in den Browser-Tab sowie bei Queue-Änderungen wieder auf Punkt #1 (und bietet zusätzlich den Direkt-Reset **«Dringendster»**).
+   - Ein Klick auf Nathin (Maskottchen/Header oder **«Alle (N)»**) öffnet ein Übersichtsmenü mit allen offenen Punkten nach Dringlichkeit; zusätzlich gibt es ein aufklappbares **Nathin-Guide**-Menü direkt in `Sidebar.tsx`. In `PendenzenView.tsx` wird die überfällige Pendenz automatisch angesteuert und hervorgehoben.
 
 4. **Feinplanungen aktiv abfragen & durchdenken**
    - `src/components/planning/PlanungsCheckView.tsx` (Tab **Planungs-Check** in `Sidebar.tsx` & `MobileNav.tsx` sowie Kurzleiste in `CockpitView.tsx`):
