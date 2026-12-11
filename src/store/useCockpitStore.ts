@@ -67,6 +67,10 @@ import {
   getDefaultLessonReview,
 } from '../services/planning/planningAudit';
 import type { NathinGuideAction } from '../services/guide/nathinGuide';
+import {
+  isPrintRelatedTask,
+  syncPrintTasksToPrintJobs,
+} from '../services/print/printSync';
 import { syncGradesToSheet } from '../services/drive/sheetsSync';
 import {
   formatSwissLongDate,
@@ -499,7 +503,7 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
         base.meta = applyDateToMeta(base.meta, getTodayIsoDate(), true);
       }
 
-      const withRadar = runExam14DayRadarRule(base);
+      const withRadar = syncPrintTasksToPrintJobs(runExam14DayRadarRule(base));
       const online = typeof navigator !== 'undefined' ? navigator.onLine : true;
       withRadar.sync.status = computeSyncStatus(withRadar, online);
       applyDarkClass(withRadar.meta.darkMode);
@@ -1215,6 +1219,9 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
             pendingTasks: prev.pendingTasks.map((t) =>
               t.id === taskId ? { ...t, status: nextStatus } : t
             ),
+            printJobs: prev.printJobs.map((j) =>
+              j.linkedTaskId === taskId ? { ...j, done: nextStatus === 'done' } : j
+            ),
           };
           if (nextStatus === 'done' && current.status !== 'done') {
             next = awardXp(next, 20, [{ id: 'q-daily-pendenzen', increment: 1 }]);
@@ -1230,29 +1237,33 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
     },
 
     addPendingTask(task) {
+      const newTask: PendingTask = {
+        id: `pend-${Date.now()}`,
+        title: task.title,
+        category: task.category,
+        dueDate: task.dueDate,
+        subject: task.subject,
+        status: 'open',
+        source: 'Manuell im Cockpit',
+        notes: task.notes,
+        createdAt: new Date().toISOString(),
+      };
       persistAndSet(
-        (prev) => {
-          const newTask: PendingTask = {
-            id: `pend-${Date.now()}`,
-            title: task.title,
-            category: task.category,
-            dueDate: task.dueDate,
-            subject: task.subject,
-            status: 'open',
-            source: 'Manuell im Cockpit',
-            notes: task.notes,
-            createdAt: new Date().toISOString(),
-          };
-          return {
+        (prev) =>
+          syncPrintTasksToPrintJobs({
             ...prev,
             pendingTasks: [newTask, ...prev.pendingTasks],
-          };
-        },
+          }),
         {
           actionType: 'save_cockpit_state',
           targetKey: 'pendingTasks',
           description: `Neue Pendenz: ${task.title}`,
         }
+      );
+      get().showToast(
+        isPrintRelatedTask(newTask)
+          ? 'Pendenz gespeichert & automatisch in den Druck-Batch übernommen.'
+          : 'Pendenz gespeichert.'
       );
     },
 
@@ -1261,6 +1272,7 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
         (prev) => ({
           ...prev,
           pendingTasks: prev.pendingTasks.filter((t) => t.id !== taskId),
+          printJobs: prev.printJobs.filter((j) => j.linkedTaskId !== taskId),
         }),
         {
           actionType: 'save_cockpit_state',
@@ -1288,8 +1300,18 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
             playSubtleCheckSound(sound, 'tick');
           }
 
+          let nextPendingTasks = prev.pendingTasks;
+          if (toggledJob?.linkedTaskId) {
+            nextPendingTasks = prev.pendingTasks.map((t) =>
+              t.id === toggledJob.linkedTaskId
+                ? { ...t, status: toggledJob.done ? ('done' as const) : ('open' as const) }
+                : t
+            );
+          }
+
           let next: CockpitState = {
             ...prev,
+            pendingTasks: nextPendingTasks,
             printJobs: updatedJobs,
           };
           const bonusXp = allDone ? 30 : toggledJob?.done ? 10 : 0;
@@ -1992,18 +2014,20 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
             nextMeta = applyDateToMeta(nextMeta, getTodayIsoDate(), true);
           }
 
-          const withRadar = runExam14DayRadarRule({
-            ...baseState,
-            meta: nextMeta,
-            sync: {
-              ...baseState.sync,
-              lastSyncedAt: new Date().toISOString(),
-              fileRegistry: {
-                ...baseState.sync.fileRegistry,
-                ...discovered.fileRegistry,
+          const withRadar = syncPrintTasksToPrintJobs(
+            runExam14DayRadarRule({
+              ...baseState,
+              meta: nextMeta,
+              sync: {
+                ...baseState.sync,
+                lastSyncedAt: new Date().toISOString(),
+                fileRegistry: {
+                  ...baseState.sync.fileRegistry,
+                  ...discovered.fileRegistry,
+                },
               },
-            },
-          });
+            })
+          );
           withRadar.sync.status = computeSyncStatus(
             withRadar,
             store.browserOnline

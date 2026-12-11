@@ -179,6 +179,8 @@ export interface PrintJob {
   category: 'wochenblatt' | 'lernzielblatt' | 'arbeitsblatt' | 'loesung' | 'pruefungstraining';
   subject?: SubjectId;
   weekNumber: number;
+  dueDate?: string; // YYYY-MM-DD (Einsatzdatum im Unterricht, z. B. 2026-12-18)
+  linkedTaskId?: string; // Verknüpfung zu PendingTask.id
   done: boolean;
   previewType: 'wochenblatt' | 'external' | 'summary';
   previewUrl?: string;

@@ -12,6 +12,7 @@ import type {
 import type { ParsedDebriefResult } from '../debrief/debriefParser';
 import { SUBJECTS } from '../../data/constants';
 import { diffDays, formatSwissDateShort, parseIsoDate, toIsoDate } from '../../utils/swissDate';
+import { syncPrintTasksToPrintJobs } from '../print/printSync';
 
 export interface ExamTopicGuarantee {
   ok: boolean;
@@ -328,7 +329,7 @@ export function applyDebriefResult(
     nextState = runMiHalfClassSyncRule(nextState, miHkASourceId);
   }
 
-  return nextState;
+  return syncPrintTasksToPrintJobs(nextState);
 }
 
 /**
@@ -592,6 +593,7 @@ export function runExam14DayRadarRule(state: CockpitState): CockpitState {
           category: 'arbeitsblatt',
           subject: exam.subject,
           weekNumber: exam.weekNumber,
+          dueDate: exam.date,
           done: false,
           previewType: 'summary',
           notes: guarantee.ok
@@ -615,7 +617,7 @@ export function runExam14DayRadarRule(state: CockpitState): CockpitState {
             ruleId: 'exam_14day_radar',
             title: `${radarDays}-Tage-Vorlauf: «${exam.title}» druckbereit einplanen`,
             description: guarantee.ok
-              ? 'Alle Prüfungsthemen stehen auf ✅. Prüfungsbogen (21×) in den Sonntagabend-Druck-Batch aufnehmen?'
+              ? 'Alle Prüfungsthemen stehen auf ✅. Prüfungsbogen (21×) in den Montags-Druck-Batch aufnehmen?'
               : `Achtung Stoff-Garantie: ${guarantee.pendingLessons.length} Lektion(en) noch nicht ✅. Druckauftrag (21×) trotzdem vormerken?`,
             createdAt: new Date().toISOString(),
             payload: {
@@ -718,6 +720,7 @@ export function confirmAutomationProposal(
         category: 'arbeitsblatt',
         subject: exam?.subject,
         weekNumber: exam?.weekNumber || nextState.meta.currentWeekNumber,
+        dueDate: exam?.date,
         done: false,
         previewType: 'summary',
       };
@@ -752,6 +755,7 @@ export function confirmAutomationProposal(
           },
           ...nextState.pendingTasks,
         ];
+        nextState = syncPrintTasksToPrintJobs(nextState);
       } else if (action === 'create_print_job') {
         nextState.printJobs = [
           {

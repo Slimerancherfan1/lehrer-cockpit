@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { AlertCircle, Plus, Printer, Sparkles, Trash2 } from 'lucide-react';
 import { PENDING_CATEGORIES, SUBJECT_LIST } from '../../data/constants';
-import type { CockpitState, PendingCategory, SubjectId } from '../../types/cockpit';
+import type { CockpitState, NavTabId, PendingCategory, SubjectId } from '../../types/cockpit';
+import { isPrintRelatedTask } from '../../services/print/printSync';
 import { formatSwissDate, isTaskOverdue } from '../../utils/swissDate';
 import { StatusPill, SubjectBadge } from '../common/SubjectBadge';
 
@@ -12,6 +13,7 @@ export function PendenzenView({
   onToggleStatus,
   onAddTask,
   onDeleteTask,
+  onNavigate,
 }: {
   state: CockpitState;
   focusedTaskId?: string | null;
@@ -25,12 +27,14 @@ export function PendenzenView({
     notes?: string;
   }) => void;
   onDeleteTask: (taskId: string) => void;
+  onNavigate?: (tab: NavTabId) => void;
 }) {
   const [categoryFilter, setCategoryFilter] = useState<PendingCategory | 'ALL'>('ALL');
   const [showDone, setShowDone] = useState(false);
 
   const [newTitle, setNewTitle] = useState('');
   const [newCategory, setNewCategory] = useState<PendingCategory>('drucken');
+  const [categoryTouched, setCategoryTouched] = useState(false);
   const [newDueDate, setNewDueDate] = useState(state.meta.activeDemoDate);
   const [newSubject, setNewSubject] = useState<SubjectId | ''>('');
 
@@ -71,7 +75,12 @@ export function PendenzenView({
       subject: newSubject || undefined,
     });
     setNewTitle('');
+    setCategoryTouched(false);
   };
+
+  const willSyncToPrintBatch =
+    newCategory === 'drucken' ||
+    isPrintRelatedTask({ category: newCategory, title: newTitle });
 
   return (
     <div className="space-y-5">
@@ -160,6 +169,16 @@ export function PendenzenView({
                       {PENDING_CATEGORIES[task.category].label}
                     </span>
                     {task.subject && <SubjectBadge subject={task.subject} />}
+                    {isPrintRelatedTask(task) && onNavigate && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('druckbatch')}
+                        className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 transition hover:bg-amber-100 dark:bg-amber-950/50 dark:text-amber-300"
+                      >
+                        <Printer className="h-3 w-3" />
+                        Im Druck-Batch →
+                      </button>
+                    )}
                   </div>
                   <p className="text-sm font-semibold text-ink dark:text-white">
                     {task.title}
@@ -219,6 +238,16 @@ export function PendenzenView({
                     {PENDING_CATEGORIES[task.category].label}
                   </span>
                   {task.subject && <SubjectBadge subject={task.subject} />}
+                  {isPrintRelatedTask(task) && onNavigate && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('druckbatch')}
+                      className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 transition hover:bg-amber-100 dark:bg-amber-950/50 dark:text-amber-300"
+                    >
+                      <Printer className="h-3 w-3" />
+                      Im Druck-Batch →
+                    </button>
+                  )}
                 </div>
                 <p
                   className={`text-sm font-semibold ${
@@ -264,13 +293,26 @@ export function PendenzenView({
           <input
             type="text"
             value={newTitle}
-            onChange={(e) => setNewTitle(e.target.value)}
-            placeholder="z. B. 21× Lernzielblatt NaTech drucken..."
+            onChange={(e) => {
+              const val = e.target.value;
+              setNewTitle(val);
+              if (
+                !categoryTouched &&
+                newCategory !== 'drucken' &&
+                isPrintRelatedTask({ category: 'material', title: val })
+              ) {
+                setNewCategory('drucken');
+              }
+            }}
+            placeholder="z. B. Verben Lernzielkontrolle drucken 18.12...."
             className="rounded-lg border border-stone-200 bg-paper px-3 py-2 text-sm text-ink focus:border-stone-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white sm:col-span-2"
           />
           <select
             value={newCategory}
-            onChange={(e) => setNewCategory(e.target.value as PendingCategory)}
+            onChange={(e) => {
+              setNewCategory(e.target.value as PendingCategory);
+              setCategoryTouched(true);
+            }}
             className="rounded-lg border border-stone-200 bg-paper px-3 py-2 text-sm text-ink dark:border-slate-700 dark:bg-slate-800 dark:text-white"
           >
             {(Object.keys(PENDING_CATEGORIES) as PendingCategory[]).map((c) => (
@@ -307,6 +349,14 @@ export function PendenzenView({
             Pendenz speichern
           </button>
         </div>
+        {willSyncToPrintBatch && (
+          <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-amber-800 dark:text-amber-300">
+            <Printer className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              Wird automatisch im Montags-Druck-Batch eingereiht (Montag drucken für Fr &amp; nächsten Mo).
+            </span>
+          </p>
+        )}
       </form>
     </div>
   );

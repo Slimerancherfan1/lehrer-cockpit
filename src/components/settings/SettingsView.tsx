@@ -427,7 +427,7 @@ export function SettingsView({
                 onChange={onToggleNathin}
                 className="h-4 w-4 accent-stone-900"
               />
-              Nathin im Banner anzeigen
+              Nathin-Guide-Button (unten rechts) anzeigen
             </label>
             <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-ink dark:text-slate-200">
               <input

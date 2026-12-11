@@ -4,7 +4,7 @@ import { useCockpitStore } from './store/useCockpitStore';
 import { Sidebar } from './components/layout/Sidebar';
 import { MobileNav } from './components/layout/MobileNav';
 import { TopBar } from './components/layout/TopBar';
-import { NathinBanner } from './components/layout/NathinBanner';
+import { NathinGuideLauncher } from './components/layout/NathinGuideLauncher';
 import { CockpitView } from './components/cockpit/CockpitView';
 import { LiveModeView } from './components/live/LiveModeView';
 import { PlanungsCheckView } from './components/planning/PlanungsCheckView';
@@ -74,8 +74,6 @@ export function App() {
         activeTab={activeTab}
         onSelect={store.setActiveTab}
         onOpenSubstitution={() => store.setSubstitutionOpen(true)}
-        onSelectGuideAction={store.navigateWithGuide}
-        onToggleNathin={store.toggleNathin}
         state={state}
       />
 
@@ -96,19 +94,9 @@ export function App() {
         />
 
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-5 pb-28 sm:px-6 lg:pb-16">
-          <div className="no-print">
-            <NathinBanner
-              state={state}
-              activeTab={activeTab}
-              onHide={store.toggleNathin}
-              onSelectGuideAction={store.navigateWithGuide}
-            />
-          </div>
-
           {activeTab === 'cockpit' && (
             <CockpitView
               state={state}
-              isSyncing={isSyncing}
               driveExternalUpdates={driveExternalUpdates}
               onNavigate={store.setActiveTab}
               onSetLessonStatus={store.setLessonStatus}
@@ -120,9 +108,9 @@ export function App() {
               onApproveProposal={store.approveProposal}
               onDismissProposal={store.dismissProposal}
               onTriggerWeekClose={store.triggerWeekClose}
-              onOpenSubstitution={() => store.setSubstitutionOpen(true)}
+              onTogglePendingStatus={store.togglePendingStatus}
+              onTogglePrintJob={store.togglePrintJob}
               onUseTodayDate={store.useTodayDate}
-              onRefreshFromDrive={store.refreshFromDrive}
               onDismissDriveUpdates={store.dismissDriveExternalUpdates}
               onShowToast={store.showToast}
             />
@@ -175,12 +163,17 @@ export function App() {
               onToggleStatus={store.togglePendingStatus}
               onAddTask={store.addPendingTask}
               onDeleteTask={store.deletePendingTask}
+              onNavigate={store.setActiveTab}
             />
           )}
 
           {activeTab === 'druckbatch' && (
             <PrintBatchView
               state={state}
+              focusedPrintJobId={
+                guideFocusTarget?.type === 'print' ? guideFocusTarget.id : null
+              }
+              onClearFocus={store.clearGuideFocus}
               onTogglePrintJob={store.togglePrintJob}
               onAddPrintJob={store.addPrintJob}
               onOpenWochenblattPreview={(wk, tab) => {
@@ -291,22 +284,30 @@ export function App() {
         </main>
       </div>
 
-      {/* Prominenter Floating-Button: + 30-Sek.-Debrief */}
-      <button
-        type="button"
-        onClick={() => store.setDebriefOpen(true)}
-        className="no-print fixed right-4 bottom-20 z-30 inline-flex items-center gap-2 rounded-full bg-stone-900 px-4 py-3 text-xs font-bold text-white shadow-lg transition hover:bg-stone-800 active:scale-95 dark:bg-amber-500 dark:text-stone-950 dark:hover:bg-amber-400 sm:right-6 lg:bottom-6"
-      >
-        <Plus className="h-4 w-4" />
-        <span>30-Sek.-Debrief</span>
-        <Mic className="h-3.5 w-3.5 opacity-80" />
-      </button>
+      {/* Unten rechts: Nathin-Guide-Button + 30-Sek.-Debrief Dock */}
+      <div className="no-print fixed right-4 bottom-20 z-30 flex items-center gap-2 sm:right-6 lg:bottom-6">
+        <NathinGuideLauncher
+          state={state}
+          activeTab={activeTab}
+          onSelectGuideAction={store.navigateWithGuide}
+          onNavigate={store.setActiveTab}
+        />
+        <button
+          type="button"
+          onClick={() => store.setDebriefOpen(true)}
+          className="inline-flex items-center gap-2 rounded-full bg-stone-900 px-4 py-2.5 text-xs font-bold text-white shadow-lg transition hover:bg-stone-800 active:scale-95 dark:bg-amber-500 dark:text-stone-950 dark:hover:bg-amber-400"
+        >
+          <Plus className="h-4 w-4" />
+          <span>30-Sek.-Debrief</span>
+          <Mic className="h-3.5 w-3.5 opacity-80" />
+        </button>
+      </div>
 
       {/* Dezente Toast-Rückmeldung */}
       {toastMessage && (
         <div
           role="status"
-          className="no-print fixed bottom-36 left-1/2 z-40 -translate-x-1/2 rounded-xl border border-stone-700 bg-stone-900 px-4 py-2.5 text-xs font-medium text-white shadow-xl dark:border-slate-700 dark:bg-slate-800 lg:bottom-6"
+          className="no-print fixed bottom-36 left-1/2 z-40 -translate-x-1/2 rounded-xl border border-stone-700 bg-stone-900 px-4 py-2.5 text-xs font-medium text-white shadow-xl dark:border-slate-700 dark:bg-slate-800 lg:bottom-20"
         >
           {toastMessage}
         </div>

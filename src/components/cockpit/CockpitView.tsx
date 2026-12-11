@@ -1,19 +1,26 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
   ArrowRight,
   Calendar,
   Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
   ExternalLink,
   ListChecks,
-  RefreshCw,
+  PlayCircle,
+  Printer,
   Sparkles,
+  Target,
   X,
 } from 'lucide-react';
 import type {
   CockpitState,
   ExternalDriveUpdate,
+  LessonSlot,
   LessonStatus,
   NavTabId,
 } from '../../types/cockpit';
@@ -21,9 +28,8 @@ import { TIMETABLE_TEMPLATE } from '../../data/constants';
 import {
   diffDays,
   formatSwissDate,
+  formatSwissDateShort,
   formatSwissDateTime,
-  formatSwissLongDate,
-  getIsoWeekNumber,
   getNextSchoolDay,
   getTodayIsoDate,
   isTaskOverdue,
@@ -31,12 +37,16 @@ import {
 import { getGeminiDebriefUrl } from '../../services/debrief/geminiBridge';
 import { evaluateExamStoffGarantie } from '../../services/automations/automationEngine';
 import { auditGrobplanung } from '../../services/planning/planningAudit';
+import {
+  classifyPrintJobSchedule,
+  getNextPrintMondayWindow,
+} from '../../services/print/printSync';
+import { SubjectBadge } from '../common/SubjectBadge';
 import { LessonCard } from './LessonCard';
 import { ProgressWidget } from './ProgressWidget';
 
 export function CockpitView({
   state,
-  isSyncing,
   driveExternalUpdates,
   onNavigate,
   onSetLessonStatus,
@@ -45,14 +55,13 @@ export function CockpitView({
   onApproveProposal,
   onDismissProposal,
   onTriggerWeekClose,
-  onOpenSubstitution,
+  onTogglePendingStatus,
+  onTogglePrintJob,
   onUseTodayDate,
-  onRefreshFromDrive,
   onDismissDriveUpdates,
   onShowToast,
 }: {
   state: CockpitState;
-  isSyncing: boolean;
   driveExternalUpdates: ExternalDriveUpdate[];
   onNavigate: (tab: NavTabId) => void;
   onSetLessonStatus: (lessonId: string, status: LessonStatus) => void;
@@ -61,70 +70,144 @@ export function CockpitView({
   onApproveProposal: (proposalId: string) => void;
   onDismissProposal: (proposalId: string) => void;
   onTriggerWeekClose: () => void;
-  onOpenSubstitution: () => void;
+  onTogglePendingStatus: (taskId: string) => void;
+  onTogglePrintJob: (jobId: string) => void;
   onUseTodayDate: () => void;
-  onRefreshFromDrive: () => void;
   onDismissDriveUpdates: () => void;
   onShowToast: (msg: string) => void;
 }) {
   const [showAllWeekLessons, setShowAllWeekLessons] = useState(false);
+  const [expandedLessonIds, setExpandedLessonIds] = useState<Record<string, boolean>>({});
+  const [showProgress, setShowProgress] = useState(false);
 
   const activeDate = state.meta.activeDemoDate;
   const todayIso = getTodayIsoDate();
   const isTodayActive = activeDate === todayIso;
-  const activeKw = getIsoWeekNumber(activeDate);
   const geminiUrl = getGeminiDebriefUrl(state);
   const nextDay = getNextSchoolDay(activeDate);
 
-  const nextDayLessons = state.lessons
-    .filter((l) => l.date === nextDay.date)
-    .sort((a, b) => a.startTime.localeCompare(b.startTime));
-
-  const currentWeekLessons = state.lessons
-    .filter((l) => l.weekNumber === state.meta.currentWeekNumber && l.date !== nextDay.date)
-    .sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime));
-
-  const overdueTasks = state.pendingTasks.filter((t) =>
-    isTaskOverdue(t.dueDate, activeDate, t.status)
-  );
-  const dueSoonTasks = state.pendingTasks.filter(
-    (t) =>
-      t.status !== 'done' &&
-      !isTaskOverdue(t.dueDate, activeDate, t.status) &&
-      diffDays(activeDate, t.dueDate) <= 1
+  const currentWeek = state.weeks.find(
+    (w) => w.weekNumber === state.meta.currentWeekNumber
   );
 
-  // Offene Nachhol-Prüfungen
-  const openMakeups = state.exams.flatMap((ex) =>
-    ex.absences
-      .filter((a) => a.status !== 'completed')
-      .map((a) => {
-        const student = state.students.find((s) => s.id === a.studentId);
-        return {
-          examId: ex.id,
-          examTitle: ex.title,
-          studentInitials: student?.initials || a.studentId,
-          status: a.status,
-          scheduledDate: a.scheduledDate,
-        };
-      })
+  const nextDayLessons = useMemo(
+    () =>
+      state.lessons
+        .filter((l) => l.date === nextDay.date && !l.isCancelled)
+        .sort((a, b) => a.startTime.localeCompare(b.startTime)),
+    [state.lessons, nextDay.date]
   );
 
-  // Prüfungen innerhalb 14 Tage mit fehlender Stoff-Garantie
-  const stoffWarnings = state.exams
-    .filter((ex) => {
-      const d = diffDays(activeDate, ex.date);
-      return d >= 0 && d <= 14;
-    })
-    .map((ex) => ({
-      exam: ex,
-      daysLeft: diffDays(activeDate, ex.date),
-      guarantee: evaluateExamStoffGarantie(ex, state.lessons),
-    }))
-    .filter((item) => !item.guarantee.ok);
+  const currentWeekLessons = useMemo(
+    () =>
+      state.lessons
+        .filter(
+          (l) =>
+            l.weekNumber === state.meta.currentWeekNumber &&
+            l.date !== nextDay.date &&
+            !l.isCancelled
+        )
+        .sort(
+          (a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime)
+        ),
+    [state.lessons, state.meta.currentWeekNumber, nextDay.date]
+  );
 
-  const openPrintCount = state.printJobs.filter((j) => !j.done).length;
-  const planAudit = auditGrobplanung(state);
+  const displayedLessons = showAllWeekLessons
+    ? [...nextDayLessons, ...currentWeekLessons]
+    : nextDayLessons;
+
+  const doneNextDay = nextDayLessons.filter((l) => l.status === 'done').length;
+  const firstOpenNextLesson =
+    nextDayLessons.find((l) => l.status !== 'done') || nextDayLessons[0];
+
+  const overdueTasks = useMemo(
+    () =>
+      state.pendingTasks
+        .filter((t) => isTaskOverdue(t.dueDate, activeDate, t.status))
+        .sort((a, b) => a.dueDate.localeCompare(b.dueDate)),
+    [state.pendingTasks, activeDate]
+  );
+
+  const dueSoonTasks = useMemo(
+    () =>
+      state.pendingTasks
+        .filter(
+          (t) =>
+            t.status !== 'done' &&
+            !isTaskOverdue(t.dueDate, activeDate, t.status) &&
+            diffDays(activeDate, t.dueDate) <= 1
+        )
+        .sort((a, b) => a.dueDate.localeCompare(b.dueDate)),
+    [state.pendingTasks, activeDate]
+  );
+
+  const urgentTasks = [...overdueTasks, ...dueSoonTasks].slice(0, 4);
+
+  const openMakeups = useMemo(
+    () =>
+      state.exams
+        .flatMap((ex) =>
+          ex.absences
+            .filter((a) => a.status !== 'completed')
+            .map((a) => {
+              const student = state.students.find((s) => s.id === a.studentId);
+              return {
+                examId: ex.id,
+                examTitle: ex.title,
+                studentInitials: student?.initials || a.studentId,
+              };
+            })
+        )
+        .slice(0, 2),
+    [state.exams, state.students]
+  );
+
+  const stoffWarnings = useMemo(
+    () =>
+      state.exams
+        .filter((ex) => {
+          const d = diffDays(activeDate, ex.date);
+          return d >= 0 && d <= 14;
+        })
+        .map((ex) => ({
+          exam: ex,
+          daysLeft: diffDays(activeDate, ex.date),
+          guarantee: evaluateExamStoffGarantie(ex, state.lessons),
+        }))
+        .filter((item) => !item.guarantee.ok)
+        .slice(0, 2),
+    [state.exams, state.lessons, activeDate]
+  );
+
+  const printWindow = useMemo(
+    () => getNextPrintMondayWindow(activeDate),
+    [activeDate]
+  );
+
+  const focusPrintJobs = useMemo(() => {
+    return state.printJobs
+      .filter((j) => !j.done)
+      .map((job) => ({
+        job,
+        schedule: classifyPrintJobSchedule(job, activeDate, state.weeks),
+      }))
+      .filter((item) => item.schedule.bucket !== 'later')
+      .sort((a, b) => {
+        if (a.schedule.bucket !== b.schedule.bucket) {
+          return a.schedule.bucket === 'urgent' ? -1 : 1;
+        }
+        return (a.schedule.targetDate || '9999-12-31').localeCompare(
+          b.schedule.targetDate || '9999-12-31'
+        );
+      });
+  }, [state.printJobs, state.weeks, activeDate]);
+
+  const urgentPrintCount = focusPrintJobs.filter(
+    (p) => p.schedule.bucket === 'urgent'
+  ).length;
+
+  const planAudit = useMemo(() => auditGrobplanung(state), [state]);
   const grobWarnCount = planAudit.issues.filter(
     (i) => i.severity === 'error' || i.severity === 'warning'
   ).length;
@@ -135,44 +218,209 @@ export function CockpitView({
     state.sync.fileRegistry.wochenblatt,
   ].filter((d): d is NonNullable<typeof d> => Boolean(d?.webViewLink));
 
+  const completedQuests = state.gamification.quests.filter((q) => q.completed).length;
+
+  const toggleLessonExpanded = (id: string) => {
+    setExpandedLessonIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const statusButtons: Array<{
+    value: LessonStatus;
+    icon: string;
+    label: string;
+    activeCls: string;
+  }> = [
+    {
+      value: 'done',
+      icon: '✅',
+      label: 'Erledigt',
+      activeCls:
+        'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
+    },
+    {
+      value: 'partial',
+      icon: '⏳',
+      label: 'Teilweise',
+      activeCls:
+        'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
+    },
+    {
+      value: 'open',
+      icon: '⭕',
+      label: 'Offen',
+      activeCls:
+        'border-stone-300 bg-stone-100 text-stone-900 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200',
+    },
+  ];
+
+  const renderCompactLesson = (lesson: LessonSlot) => {
+    if (expandedLessonIds[lesson.id]) {
+      return (
+        <div key={lesson.id} className="space-y-1.5">
+          <LessonCard
+            lesson={lesson}
+            onSetStatus={onSetLessonStatus}
+            onOpenInLiveMode={onOpenInLiveMode}
+            onOpenResourceHint={(label) =>
+              onShowToast(
+                state.meta.mode === 'demo'
+                  ? `Demo-Link «${label}»: Im Google-Drive-Live-Modus öffnet sich hier direkt deine Datei.`
+                  : `Link «${label}» geöffnet.`
+              )
+            }
+          />
+          <button
+            type="button"
+            onClick={() => toggleLessonExpanded(lesson.id)}
+            className="inline-flex items-center gap-1 px-1 text-xs font-medium text-stone-500 hover:text-ink dark:text-slate-400 dark:hover:text-white"
+          >
+            <ChevronUp className="h-3.5 w-3.5" />
+            <span>Kompaktansicht</span>
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <article
+        key={lesson.id}
+        className={`paper-card rounded-xl p-3.5 transition ${
+          lesson.status === 'done' ? 'opacity-80' : ''
+        }`}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2.5">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-stone-600 dark:text-slate-300">
+                <Clock className="h-3.5 w-3.5 text-stone-400" />
+                {lesson.startTime}–{lesson.endTime}
+              </span>
+              <SubjectBadge subject={lesson.subject} halfClass={lesson.halfClass} />
+              {lesson.review?.reviewed ? (
+                <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                  <CheckCircle2 className="h-3 w-3" />
+                  Durchdacht
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onOpenPlanningCheck('feinplanung')}
+                  className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 transition hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300"
+                >
+                  Prüfen →
+                </button>
+              )}
+              {lesson.reservations[0] && (
+                <span className="rounded bg-stone-100 px-1.5 py-0.5 text-[11px] font-medium text-stone-600 dark:bg-slate-800 dark:text-slate-300">
+                  {lesson.reservations[0]}
+                </span>
+              )}
+              {lesson.carryOverNote && (
+                <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[11px] font-medium text-sky-800 dark:bg-sky-950/50 dark:text-sky-300">
+                  Übertrag
+                </span>
+              )}
+            </div>
+
+            <h3 className="font-display text-sm font-bold text-ink sm:text-base dark:text-white">
+              {lesson.title}
+            </h3>
+
+            <p className="line-clamp-2 text-xs text-stone-600 dark:text-slate-300">
+              <span className="font-semibold text-ink dark:text-slate-100">● GA:</span>{' '}
+              {lesson.gaTask}
+            </p>
+          </div>
+
+          {/* Kompakte Status-Buttons */}
+          <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Lektions-Status">
+            {statusButtons.map((btn) => {
+              const active = lesson.status === btn.value;
+              return (
+                <button
+                  key={btn.value}
+                  type="button"
+                  title={btn.label}
+                  aria-label={`${lesson.title}: ${btn.label}`}
+                  onClick={() => onSetLessonStatus(lesson.id, btn.value)}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition active:scale-95 ${
+                    active
+                      ? btn.activeCls
+                      : 'border-stone-200 bg-white text-stone-500 hover:bg-stone-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <span>{btn.icon}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-stone-100 pt-2 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => onOpenInLiveMode(lesson.id)}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
+          >
+            <PlayCircle className="h-3.5 w-3.5" />
+            <span>Live-Modus</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => toggleLessonExpanded(lesson.id)}
+            className="inline-flex items-center gap-1 text-xs font-medium text-stone-500 hover:text-ink dark:text-slate-400 dark:hover:text-white"
+          >
+            <span>Details &amp; 4-Takt</span>
+            <ChevronDown className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </article>
+    );
+  };
+
   return (
     <div className="space-y-6">
-      {/* Aktuelles Datum, Gemini Micro-Debrief & Drive Live-Stand */}
-      <section
-        aria-label="Aktuelles Datum und Schnellzugriffe"
-        className="paper-card flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3"
-      >
-        <div className="flex flex-wrap items-center gap-2.5">
-          <Calendar className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-          <span className="font-display text-sm font-bold text-ink dark:text-white">
-            {isTodayActive ? 'Heute · ' : 'Aktives Datum · '}
-            {formatSwissLongDate(activeDate)}
-          </span>
-          <span className="rounded bg-stone-100 px-2 py-0.5 font-mono text-xs font-semibold text-stone-700 dark:bg-slate-800 dark:text-slate-300">
-            KW {activeKw} · {state.meta.currentQuarter}
-          </span>
-          {!isTodayActive && (
-            <>
-              <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900 dark:bg-amber-950/60 dark:text-amber-300">
-                Demo-Datum
-              </span>
+      {/* Luftiger, ruhiger Kopf */}
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="font-display text-xl font-bold text-ink dark:text-white">
+              Start-Cockpit · {nextDay.label}
+            </h1>
+            <span className="rounded bg-stone-200 px-2 py-0.5 font-mono text-xs font-semibold text-stone-800 dark:bg-slate-800 dark:text-slate-200">
+              KW {nextDay.weekNumber}
+            </span>
+            {!isTodayActive && (
               <button
                 type="button"
                 onClick={onUseTodayDate}
-                className="rounded-lg bg-stone-900 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-stone-800 dark:bg-amber-500 dark:text-stone-950"
+                className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900 transition hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
               >
-                Auf Heute wechseln
+                Demo-Datum · Auf Heute wechseln
               </button>
-            </>
-          )}
-          {state.meta.mode === 'live' && state.sync.lastSyncedAt && (
-            <span className="text-[11px] text-stone-500 dark:text-slate-400">
-              Drive-Stand: {formatSwissDateTime(state.sync.lastSyncedAt)}
-            </span>
-          )}
+            )}
+          </div>
+          <p className="text-xs text-stone-500 dark:text-slate-400">
+            {nextDay.weekday === 'Fr'
+              ? TIMETABLE_TEMPLATE.fridayRitual
+              : currentWeek?.weekGoal || 'Überblick über deinen nächsten Schultag & anstehende Punkte.'}
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              firstOpenNextLesson
+                ? onOpenInLiveMode(firstOpenNextLesson.id)
+                : onNavigate('live')
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-stone-800 active:scale-95 dark:bg-amber-500 dark:text-stone-950 dark:hover:bg-amber-400"
+          >
+            <PlayCircle className="h-3.5 w-3.5" />
+            <span>Live-Modus</span>
+          </button>
           <a
             href={geminiUrl}
             target="_blank"
@@ -180,24 +428,20 @@ export function CockpitView({
             className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-900 transition hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            <span>Gemini Micro-Debrief</span>
+            <span>Gemini Debrief</span>
             <ExternalLink className="h-3 w-3" />
           </a>
-          {state.meta.mode === 'live' && (
-            <button
-              type="button"
-              onClick={onRefreshFromDrive}
-              disabled={isSyncing}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 transition hover:bg-stone-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-              <span>Drive aktualisieren</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={onTriggerWeekClose}
+            className="rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-stone-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            KW {state.meta.currentWeekNumber} abschliessen
+          </button>
         </div>
-      </section>
+      </header>
 
-      {/* Hinweis auf externe Änderungen in Google Drive (z. B. durch Gemini Tasks) */}
+      {/* Hinweis auf externe Änderungen in Google Drive */}
       {driveExternalUpdates.length > 0 && (
         <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-emerald-300 bg-emerald-50/80 px-4 py-3 text-xs text-emerald-950 dark:border-emerald-800/70 dark:bg-emerald-950/35 dark:text-emerald-100">
           <div className="space-y-1">
@@ -236,245 +480,36 @@ export function CockpitView({
         </div>
       )}
 
-      {/* Dringend-Leiste ganz oben */}
-      <section aria-label="Dringend und Automations-Freigaben" className="space-y-3">
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-          {/* Überfällige & heute fällige Pendenzen */}
-          <button
-            type="button"
-            onClick={() => onNavigate('pendenzen')}
-            className={`flex items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition hover:brightness-95 ${
-              overdueTasks.length > 0
-                ? 'border-red-300 bg-red-50/90 text-red-950 dark:border-red-800/70 dark:bg-red-950/40 dark:text-red-100'
-                : 'border-amber-200 bg-amber-50/80 text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-100'
-            }`}
-          >
-            <div>
-              <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide">
-                <AlertCircle className="h-3.5 w-3.5" />
-                Pendenzen & Nachfassen
-              </p>
-              <p className="mt-1 text-sm font-semibold">
-                {overdueTasks.length} überfällig · {dueSoonTasks.length} heute/morgen
-              </p>
-              <p className="mt-0.5 line-clamp-1 text-xs opacity-80">
-                {overdueTasks[0]?.title || dueSoonTasks[0]?.title || 'Keine überfälligen Aufgaben'}
-              </p>
-            </div>
-            <ArrowRight className="mt-1 h-4 w-4 shrink-0 opacity-60" />
-          </button>
-
-          {/* Offene Nachhol-Prüfungen */}
-          <button
-            type="button"
-            onClick={() => onNavigate('pruefungen')}
-            className={`flex items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition hover:brightness-95 ${
-              openMakeups.length > 0
-                ? 'border-orange-300 bg-orange-50/90 text-orange-950 dark:border-orange-800/70 dark:bg-orange-950/40 dark:text-orange-100'
-                : 'border-stone-200 bg-white text-ink dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100'
-            }`}
-          >
-            <div>
-              <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide">
-                <AlertTriangle className="h-3.5 w-3.5" />
-                Nachhol-Prüfungen
-              </p>
-              <p className="mt-1 text-sm font-semibold">
-                {openMakeups.length > 0
-                  ? `${openMakeups.length} Nachholtermin(e) offen`
-                  : 'Keine Nachholtermine offen'}
-              </p>
-              <p className="mt-0.5 line-clamp-1 text-xs opacity-80">
-                {openMakeups[0]
-                  ? `Nachholen offen: ${openMakeups[0].studentInitials} – ${openMakeups[0].examTitle}`
-                  : 'Alle SuS haben alle Prüfungen abgelegt'}
-              </p>
-            </div>
-            <ArrowRight className="mt-1 h-4 w-4 shrink-0 opacity-60" />
-          </button>
-
-          {/* Prüfungs-Stoff-Garantie */}
-          <button
-            type="button"
-            onClick={() => onNavigate('pruefungen')}
-            className={`flex items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition hover:brightness-95 ${
-              stoffWarnings.length > 0
-                ? 'border-amber-300 bg-amber-50/90 text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-100'
-                : 'border-emerald-200 bg-emerald-50/70 text-emerald-950 dark:border-emerald-800/60 dark:bg-emerald-950/30 dark:text-emerald-100'
-            }`}
-          >
-            <div>
-              <p className="text-xs font-bold uppercase tracking-wide">
-                Prüfungs-Vorlauf (14 Tage)
-              </p>
-              <p className="mt-1 text-sm font-semibold">
-                {stoffWarnings.length > 0
-                  ? `${stoffWarnings.length} Stoff-Warnung(en)`
-                  : 'Stoff-Garantie erfüllt'}
-              </p>
-              <p className="mt-0.5 line-clamp-1 text-xs opacity-80">
-                {stoffWarnings[0]
-                  ? `${stoffWarnings[0].exam.title} in ${stoffWarnings[0].daysLeft} Tagen`
-                  : 'Alle nahen Prüfungsthemen sind auf ✅'}
-              </p>
-            </div>
-            <ArrowRight className="mt-1 h-4 w-4 shrink-0 opacity-60" />
-          </button>
-
-          {/* Druck-Batch Status */}
-          <button
-            type="button"
-            onClick={() => onNavigate('druckbatch')}
-            className="paper-card flex items-start justify-between gap-3 rounded-xl p-3.5 text-left transition hover:bg-stone-50 dark:hover:bg-slate-800/70"
-          >
-            <div>
-              <p className="text-xs font-bold uppercase tracking-wide text-stone-500 dark:text-slate-400">
-                Druck-Batch (S/W)
-              </p>
-              <p className="mt-1 text-sm font-semibold text-ink dark:text-white">
-                {openPrintCount > 0
-                  ? `${openPrintCount} Auftrag/Aufträge offen`
-                  : 'Alles gedruckt ✅'}
-              </p>
-              <p className="mt-0.5 line-clamp-1 text-xs text-stone-500 dark:text-slate-400">
-                {state.printJobs.find((j) => !j.done)?.title ||
-                  '5-Minuten-Druckstation komplett'}
-              </p>
-            </div>
-            <ArrowRight className="mt-1 h-4 w-4 shrink-0 text-stone-400" />
-          </button>
-        </div>
-
-        {/* Planungs-Check Schnellleiste (Feinplanungen durchdenken & Grobplanung prüfen) */}
-        <div className="paper-card flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3">
-          <div className="flex items-center gap-2.5">
-            <ListChecks className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-            <div className="text-xs">
-              <span className="font-bold text-ink dark:text-white">
-                Planungs-Check:
-              </span>{' '}
-              <span className="text-stone-600 dark:text-slate-300">
-                {planAudit.reviewedUpcomingLessons}/{planAudit.totalUpcomingLessons} Feinplanungen durchdacht · {grobWarnCount} Grobplanungs-Hinweis(e)
+      {/* Haupt-Raster: Links Unterricht, Rechts Konkrete Fokus-Liste */}
+      <div className="grid gap-6 lg:grid-cols-12">
+        {/* Linke Spalte: Nächster Schultag */}
+        <section
+          aria-label="Unterricht Nächster Schultag"
+          className="space-y-3 lg:col-span-7"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display flex items-center gap-2 text-sm font-bold text-ink dark:text-white">
+              <Calendar className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+              <span>
+                {nextDay.weekday === 'Mo' ? 'Montags-Lektionen' : 'Freitags-Lektionen'} (
+                {doneNextDay}/{nextDayLessons.length} erledigt)
               </span>
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => onOpenPlanningCheck('feinplanung')}
-              className="rounded-lg border border-stone-200 bg-paper px-2.5 py-1 text-xs font-semibold text-ink hover:bg-stone-200/70 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-            >
-              Feinplanungen abfragen ({planAudit.unreviewedUpcomingLessons.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenPlanningCheck('grobplanung')}
-              className="rounded-lg border border-stone-200 bg-paper px-2.5 py-1 text-xs font-semibold text-ink hover:bg-stone-200/70 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-            >
-              Grobplanung prüfen ({grobWarnCount})
-            </button>
-          </div>
-        </div>
+            </h2>
 
-        {/* Bereitstehende 1-Klick-Automations-Vorschläge */}
-        {state.proposals.length > 0 && (
-          <div className="space-y-2">
-            {state.proposals.map((prop) => (
-              <div
-                key={prop.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-200 bg-sky-50/80 px-4 py-3 dark:border-sky-800/70 dark:bg-sky-950/35"
-              >
-                <div className="flex items-start gap-2.5">
-                  <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-sky-700 dark:text-sky-400" />
-                  <div>
-                    <p className="text-sm font-semibold text-sky-950 dark:text-sky-100">
-                      {prop.title}
-                    </p>
-                    <p className="text-xs text-sky-900/80 dark:text-sky-200/80">
-                      {prop.description}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onApproveProposal(prop.id)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-800 active:scale-95"
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    1-Klick-Freigabe
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDismissProposal(prop.id)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-white px-2.5 py-1.5 text-xs font-medium text-sky-900 hover:bg-sky-100 dark:border-sky-800 dark:bg-slate-900 dark:text-sky-200"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                    Verwerfen
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* Nächster Schultag (oder Heute) */}
-      <section aria-label="Unterricht Heute und Nächster Schultag" className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <Calendar className="h-4 w-4 text-stone-500 dark:text-slate-400" />
-              <h1 className="font-display text-xl font-bold text-ink dark:text-white">
-                {nextDay.label}
-              </h1>
-              <span className="rounded bg-stone-200 px-2 py-0.5 font-mono text-xs font-semibold text-stone-800 dark:bg-slate-800 dark:text-slate-200">
-                KW {nextDay.weekNumber}
-              </span>
-            </div>
-            {nextDay.weekday === 'Fr' && (
-              <p className="mt-1 text-xs font-medium text-emerald-800 dark:text-emerald-400">
-                {TIMETABLE_TEMPLATE.fridayRitual}
-              </p>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onNavigate('live')}
-              className="rounded-lg border border-teal-300 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-900 transition hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-950/60 dark:text-teal-200"
-            >
-              Live-Modus
-            </button>
-            <button
-              type="button"
-              onClick={onOpenSubstitution}
-              className="rounded-lg border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-900 transition hover:bg-red-100 dark:border-red-800 dark:bg-red-950/50 dark:text-red-200"
-            >
-              Ich falle morgen aus
-            </button>
-            {nextDay.weekday === 'Fr' && (
+            {currentWeekLessons.length > 0 && (
               <button
                 type="button"
-                onClick={() => onNavigate('freitagscheck')}
-                className="rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-stone-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                onClick={() => setShowAllWeekLessons((v) => !v)}
+                className="text-xs font-semibold text-stone-600 underline-offset-4 hover:underline dark:text-slate-400"
               >
-                Freitags-Check (21 SuS)
+                {showAllWeekLessons
+                  ? 'Nur nächster Schultag'
+                  : `+ Übrige KW ${state.meta.currentWeekNumber} (${currentWeekLessons.length})`}
               </button>
             )}
-            <button
-              type="button"
-              onClick={onTriggerWeekClose}
-              className="rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-stone-800 active:scale-95 dark:bg-amber-500 dark:text-stone-950 dark:hover:bg-amber-400"
-            >
-              KW {state.meta.currentWeekNumber} abschliessen
-            </button>
           </div>
-        </div>
 
-        <div className="space-y-3">
-          {nextDayLessons.length === 0 ? (
+          {displayedLessons.length === 0 ? (
             <div className="paper-card space-y-3 rounded-xl p-6 text-center text-sm text-stone-500 dark:text-slate-400">
               <p>
                 Für {formatSwissDate(nextDay.date)} (KW {nextDay.weekNumber}) sind im Cockpit noch keine Lektionen erfasst.
@@ -492,70 +527,309 @@ export function CockpitView({
                     <ExternalLink className="h-3 w-3" />
                   </a>
                 ))}
-                <a
-                  href={geminiUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-900 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>Gemini Micro-Debrief öffnen</span>
-                </a>
               </div>
             </div>
           ) : (
-            nextDayLessons.map((lesson) => (
-              <LessonCard
-                key={lesson.id}
-                lesson={lesson}
-                onSetStatus={onSetLessonStatus}
-                onOpenInLiveMode={onOpenInLiveMode}
-                onOpenResourceHint={(label) =>
-                  onShowToast(
-                    state.meta.mode === 'demo'
-                      ? `Demo-Link «${label}»: Im Google-Drive-Live-Modus öffnet sich hier direkt deine Datei.`
-                      : `Link «${label}» geöffnet.`
-                  )
-                }
-              />
-            ))
+            <div className="space-y-2.5">
+              {displayedLessons.map((lesson) => renderCompactLesson(lesson))}
+            </div>
           )}
-        </div>
+        </section>
 
-        {/* Übrige Lektionen der aktuellen Woche (ausklappbar) */}
-        {currentWeekLessons.length > 0 && (
-          <div className="pt-1">
-            <button
-              type="button"
-              onClick={() => setShowAllWeekLessons((v) => !v)}
-              className="text-xs font-semibold text-stone-600 underline-offset-4 hover:underline dark:text-slate-400"
-            >
-              {showAllWeekLessons
-                ? `Übrige Lektionen der KW ${state.meta.currentWeekNumber} ausblenden`
-                : `Auch übrige Lektionen der KW ${state.meta.currentWeekNumber} anzeigen (${currentWeekLessons.length})`}
-            </button>
+        {/* Rechte Spalte: Konkrete Fokus-Liste */}
+        <aside
+          aria-label="Jetzt anstehend"
+          className="space-y-4 lg:col-span-5"
+        >
+          {/* Block A: 1-Klick-Freigaben (nur falls vorhanden) */}
+          {state.proposals.length > 0 && (
+            <section className="space-y-2">
+              <h2 className="font-display flex items-center gap-1.5 text-sm font-bold text-sky-900 dark:text-sky-200">
+                <Sparkles className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                <span>1-Klick-Freigaben ({state.proposals.length})</span>
+              </h2>
+              <div className="space-y-2">
+                {state.proposals.map((prop) => (
+                  <div
+                    key={prop.id}
+                    className="rounded-xl border border-sky-200 bg-sky-50/80 p-3 dark:border-sky-800/70 dark:bg-sky-950/35"
+                  >
+                    <p className="text-xs font-bold text-sky-950 dark:text-sky-100">
+                      {prop.title}
+                    </p>
+                    <p className="mt-0.5 line-clamp-2 text-[11px] text-sky-900/80 dark:text-sky-200/80">
+                      {prop.description}
+                    </p>
+                    <div className="mt-2 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onApproveProposal(prop.id)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-sky-700 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-sky-800"
+                      >
+                        <Check className="h-3 w-3" />
+                        Freigeben
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDismissProposal(prop.id)}
+                        className="rounded-lg border border-sky-200 bg-white px-2 py-1 text-[11px] font-medium text-sky-900 hover:bg-sky-100 dark:border-sky-800 dark:bg-slate-900 dark:text-sky-200"
+                      >
+                        Verwerfen
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
 
-            {showAllWeekLessons && (
-              <div className="mt-3 space-y-3">
-                {currentWeekLessons.map((lesson) => (
-                  <LessonCard
-                    key={lesson.id}
-                    lesson={lesson}
-                    onSetStatus={onSetLessonStatus}
-                    onOpenInLiveMode={onOpenInLiveMode}
-                    onOpenResourceHint={(label) =>
-                      onShowToast(`Demo-Link «${label}» bereit für Live-Modus.`)
-                    }
-                  />
+          {/* Block B: Dringend & Fällig (Konkret & direkt abhakbar) */}
+          <section className="space-y-2">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display flex items-center gap-1.5 text-sm font-bold text-ink dark:text-white">
+                <AlertCircle
+                  className={`h-4 w-4 ${
+                    overdueTasks.length > 0 || openMakeups.length > 0 || stoffWarnings.length > 0
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-emerald-600'
+                  }`}
+                />
+                <span>Dringend &amp; Fällig</span>
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('pendenzen')}
+                className="text-xs font-semibold text-stone-500 hover:text-ink dark:text-slate-400 dark:hover:text-white"
+              >
+                Pendenzen →
+              </button>
+            </div>
+
+            {urgentTasks.length === 0 &&
+            openMakeups.length === 0 &&
+            stoffWarnings.length === 0 ? (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-3 text-xs font-medium text-emerald-900 dark:border-emerald-800/60 dark:bg-emerald-950/30 dark:text-emerald-200">
+                Keine überfälligen Pendenzen oder Prüfungs-Warnungen.
+              </div>
+            ) : (
+              <div className="paper-card divide-y divide-stone-100 overflow-hidden rounded-xl dark:divide-slate-800">
+                {urgentTasks.map((task) => {
+                  const overdue = isTaskOverdue(task.dueDate, activeDate, task.status);
+                  return (
+                    <div key={task.id} className="flex items-start gap-2.5 p-3">
+                      <button
+                        type="button"
+                        onClick={() => onTogglePendingStatus(task.id)}
+                        aria-label={`Pendenz «${task.title}» abhaken`}
+                        className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border border-stone-300 bg-white text-transparent transition hover:border-emerald-600 hover:text-emerald-600 dark:border-slate-600 dark:bg-slate-800"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                              overdue
+                                ? 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300'
+                                : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                            }`}
+                          >
+                            {overdue ? 'Überfällig' : 'Fällig'} ·{' '}
+                            {formatSwissDateShort(task.dueDate)}
+                          </span>
+                          {task.subject && <SubjectBadge subject={task.subject} />}
+                        </div>
+                        <p className="text-xs font-semibold text-ink dark:text-slate-100">
+                          {task.title}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {openMakeups.map((mk) => (
+                  <button
+                    key={`${mk.examId}-${mk.studentInitials}`}
+                    type="button"
+                    onClick={() => onNavigate('pruefungen')}
+                    className="flex w-full items-center justify-between gap-2 p-3 text-left transition hover:bg-stone-50 dark:hover:bg-slate-800/60"
+                  >
+                    <div className="min-w-0">
+                      <span className="inline-flex items-center gap-1 rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-semibold text-orange-900 dark:bg-orange-950/60 dark:text-orange-300">
+                        <AlertTriangle className="h-3 w-3" />
+                        Nachhol-Prüfung
+                      </span>
+                      <p className="mt-1 truncate text-xs font-semibold text-ink dark:text-slate-100">
+                        {mk.studentInitials} · {mk.examTitle}
+                      </p>
+                    </div>
+                    <ArrowRight className="h-3.5 w-3.5 shrink-0 text-stone-400" />
+                  </button>
+                ))}
+
+                {stoffWarnings.map((sw) => (
+                  <button
+                    key={sw.exam.id}
+                    type="button"
+                    onClick={() => onNavigate('pruefungen')}
+                    className="flex w-full items-center justify-between gap-2 p-3 text-left transition hover:bg-stone-50 dark:hover:bg-slate-800/60"
+                  >
+                    <div className="min-w-0">
+                      <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:bg-amber-950/60 dark:text-amber-300">
+                        Stoff-Garantie · in {sw.daysLeft} T.
+                      </span>
+                      <p className="mt-1 truncate text-xs font-semibold text-ink dark:text-slate-100">
+                        {sw.exam.title}
+                      </p>
+                    </div>
+                    <ArrowRight className="h-3.5 w-3.5 shrink-0 text-stone-400" />
+                  </button>
                 ))}
               </div>
             )}
-          </div>
-        )}
-      </section>
+          </section>
 
-      {/* Gamification & Fortschritts-Widget */}
-      <ProgressWidget state={state} />
+          {/* Block C: Nächstes Druckfenster (Montags-Rhythmus) */}
+          <section className="space-y-2">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="font-display flex items-center gap-1.5 text-sm font-bold text-ink dark:text-white">
+                  <Printer className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                  <span>Druck-Batch · {printWindow.label}</span>
+                  {urgentPrintCount > 0 && (
+                    <span className="rounded-full bg-red-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                      {urgentPrintCount} dringend
+                    </span>
+                  )}
+                </h2>
+                <p className="text-[11px] text-stone-500 dark:text-slate-400">
+                  {printWindow.coversLabel}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('druckbatch')}
+                className="text-xs font-semibold text-stone-500 hover:text-ink dark:text-slate-400 dark:hover:text-white"
+              >
+                Alle →
+              </button>
+            </div>
+
+            {focusPrintJobs.length === 0 ? (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-3 text-xs font-medium text-emerald-900 dark:border-emerald-800/60 dark:bg-emerald-950/30 dark:text-emerald-200">
+                Alles für {printWindow.label} gedruckt ✅
+              </div>
+            ) : (
+              <div className="paper-card divide-y divide-stone-100 overflow-hidden rounded-xl dark:divide-slate-800">
+                {focusPrintJobs.slice(0, 3).map(({ job, schedule }) => (
+                  <div key={job.id} className="flex items-start gap-2.5 p-3">
+                    <button
+                      type="button"
+                      onClick={() => onTogglePrintJob(job.id)}
+                      aria-label={`Druckauftrag «${job.title}» abhaken`}
+                      className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border border-stone-300 bg-white text-transparent transition hover:border-emerald-600 hover:text-emerald-600 dark:border-slate-600 dark:bg-slate-800"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                    </button>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="rounded bg-stone-900 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white dark:bg-slate-700">
+                          {job.copies}×
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                            schedule.bucket === 'urgent'
+                              ? 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300'
+                              : 'bg-stone-100 text-stone-700 dark:bg-slate-800 dark:text-slate-300'
+                          }`}
+                        >
+                          {schedule.urgencyNote}
+                        </span>
+                      </div>
+                      <p className="line-clamp-2 text-xs font-semibold text-ink dark:text-slate-100">
+                        {job.title}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Block D: Planungs-Status (Kompakt) */}
+          <section className="paper-card divide-y divide-stone-100 overflow-hidden rounded-xl dark:divide-slate-800">
+            <button
+              type="button"
+              onClick={() => onOpenPlanningCheck('feinplanung')}
+              className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs transition hover:bg-stone-50 dark:hover:bg-slate-800/60"
+            >
+              <span className="flex items-center gap-2 font-semibold text-ink dark:text-slate-100">
+                <ListChecks className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                Feinplanungen durchdenken
+              </span>
+              <span className="flex items-center gap-1.5 font-mono text-[11px] font-semibold text-stone-600 dark:text-slate-300">
+                {planAudit.reviewedUpcomingLessons}/{planAudit.totalUpcomingLessons}
+                <ArrowRight className="h-3.5 w-3.5 text-stone-400" />
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenPlanningCheck('grobplanung')}
+              className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs transition hover:bg-stone-50 dark:hover:bg-slate-800/60"
+            >
+              <span className="font-semibold text-ink dark:text-slate-100">
+                Grobplanung prüfen
+              </span>
+              <span className="flex items-center gap-1.5 font-mono text-[11px] font-semibold text-stone-600 dark:text-slate-300">
+                {grobWarnCount} Hinweise
+                <ArrowRight className="h-3.5 w-3.5 text-stone-400" />
+              </span>
+            </button>
+
+            {nextDay.weekday === 'Fr' && (
+              <button
+                type="button"
+                onClick={() => onNavigate('freitagscheck')}
+                className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs transition hover:bg-stone-50 dark:hover:bg-slate-800/60"
+              >
+                <span className="font-semibold text-ink dark:text-slate-100">
+                  Freitags-Check ({state.students.length} SuS)
+                </span>
+                <ArrowRight className="h-3.5 w-3.5 text-stone-400" />
+              </button>
+            )}
+          </section>
+        </aside>
+      </div>
+
+      {/* Einklappbare Fortschritt & Quests Fusszeile */}
+      <section className="space-y-3">
+        <button
+          type="button"
+          onClick={() => setShowProgress((v) => !v)}
+          aria-expanded={showProgress}
+          className="paper-card flex w-full items-center justify-between rounded-xl px-4 py-2.5 text-left text-xs transition hover:bg-stone-50 dark:hover:bg-slate-800/70"
+        >
+          <span className="flex flex-wrap items-center gap-2 font-semibold text-ink dark:text-slate-200">
+            <Target className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+            <span>
+              Fortschritt &amp; Quests · Level {state.gamification.level} ({state.gamification.xp} XP) ·{' '}
+              {completedQuests}/{state.gamification.quests.length} Quests · {state.meta.currentQuarter}
+            </span>
+          </span>
+          <span className="inline-flex items-center gap-1 font-medium text-stone-500 dark:text-slate-400">
+            <span>{showProgress ? 'Ausblenden' : 'Anzeigen'}</span>
+            {showProgress ? (
+              <ChevronUp className="h-4 w-4" />
+            ) : (
+              <ChevronDown className="h-4 w-4" />
+            )}
+          </span>
+        </button>
+
+        {showProgress && <ProgressWidget state={state} />}
+      </section>
     </div>
   );
 }
