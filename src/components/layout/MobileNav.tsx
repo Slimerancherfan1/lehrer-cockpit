@@ -9,6 +9,7 @@ import {
   PlayCircle,
   Printer,
   Settings,
+  Sprout,
   Users,
 } from 'lucide-react';
 import type { NavTabId } from '../../types/cockpit';
@@ -28,6 +29,7 @@ const MOBILE_ITEMS: Array<{
   { id: 'noten', label: 'Noten', icon: Calculator },
   { id: 'hub', label: 'Sabina', icon: Users },
   { id: 'freitagscheck', label: 'Check', icon: CalendarCheck },
+  { id: 'welt', label: 'Welt', icon: Sprout },
   { id: 'einstellungen', label: 'Drive', icon: Settings },
 ];
 

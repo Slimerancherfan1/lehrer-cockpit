@@ -1,5 +1,6 @@
 import type { CockpitState, Student } from '../types/cockpit';
 import { EXAM_MILESTONE_LABELS } from './constants';
+import { createFreshGamificationState } from '../services/gamification/gamificationEngine';
 
 export const DEMO_STUDENTS: Student[] = [
   { id: 'S01', initials: 'A.B.', halfClass: 'HK_A', seatNumber: 1 },
@@ -1060,49 +1061,7 @@ export function createDemoState(): CockpitState {
         mode: 'confirmed',
       },
     ],
-    gamification: {
-      xp: 480,
-      level: 4,
-      streakWeeks: 5,
-      quests: [
-        {
-          id: 'q-daily-debrief',
-          title: '30-Sek.-Debrief nach Unterrichtstag eintragen',
-          kind: 'daily',
-          xpReward: 40,
-          current: 0,
-          target: 1,
-          completed: false,
-        },
-        {
-          id: 'q-daily-pendenzen',
-          title: 'Überfällige Pendenz abhaken oder nachfassen',
-          kind: 'daily',
-          xpReward: 35,
-          current: 0,
-          target: 1,
-          completed: false,
-        },
-        {
-          id: 'q-weekly-print',
-          title: 'Sonntagabend-Druck-Batch komplett abhaken',
-          kind: 'weekly',
-          xpReward: 80,
-          current: 1,
-          target: 5,
-          completed: false,
-        },
-        {
-          id: 'q-weekly-check',
-          title: 'Freitags-Wochenblatt-Check bei allen 21 SuS erfassen',
-          kind: 'weekly',
-          xpReward: 70,
-          current: 13,
-          target: 21,
-          completed: false,
-        },
-      ],
-    },
+    gamification: createFreshGamificationState(48, 'Samuel'),
     sync: {
       status: 'demo',
       lastSyncedAt: '2026-11-26T17:45:00.000Z',

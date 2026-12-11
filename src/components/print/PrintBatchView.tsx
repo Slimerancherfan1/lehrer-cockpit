@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Calendar, Check, Eye, Link2, Plus, Printer, Sparkles } from 'lucide-react';
+import { Calendar, Check, Coins, Eye, Link2, Plus, Printer, Sparkles } from 'lucide-react';
 import type { CockpitState, NavTabId, PrintJob, SubjectId } from '../../types/cockpit';
 import { SUBJECT_LIST } from '../../data/constants';
+import { computeWorldBonuses } from '../../services/gamification/gamificationEngine';
 import {
   classifyPrintJobSchedule,
   getNextPrintMondayWindow,
@@ -63,6 +64,12 @@ export function PrintBatchView({
   const doneCount = state.printJobs.filter((j) => j.done).length;
   const totalCount = state.printJobs.length;
   const pct = totalCount ? Math.round((doneCount / totalCount) * 100) : 100;
+  const bonuses = useMemo(
+    () => computeWorldBonuses(state.gamification.buildings),
+    [state.gamification.buildings]
+  );
+  const printBounty = Math.round(25 * (1 + bonuses.printBonusPct / 100));
+  const batchBonus = Math.round(100 * (1 + bonuses.printBonusPct / 100));
 
   const groupedSections = useMemo(() => {
     const classified: ClassifiedPrintJob[] = state.printJobs.map((job) => ({
@@ -204,6 +211,20 @@ export function PrintBatchView({
         </div>
       )}
 
+      {/* Motivierende Druck-Loot-Leiste */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200/80 bg-amber-50/75 px-4 py-2.5 text-xs dark:border-amber-800/50 dark:bg-amber-950/30">
+        <span className="flex items-center gap-2 font-semibold text-amber-950 dark:text-amber-200">
+          <Coins className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+          <span>
+            Jeder abgehakte Druckauftrag bringt <strong>+{printBounty} 🪙</strong>
+            {bonuses.printBonusPct > 0 ? ` (inkl. +${bonuses.printBonusPct}% Druck-Schmiede-Bonus!)` : ''}
+          </span>
+        </span>
+        <span className="font-mono text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
+          Komplett-Bonus: +{batchBonus} 🪙 · +1 ✨
+        </span>
+      </div>
+
       <div className="space-y-5">
         {groupedSections.map((section) => (
           <section key={section.id} className="space-y-2.5">
@@ -293,6 +314,11 @@ export function PrintBatchView({
                             <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300">
                               <Link2 className="h-3 w-3" />
                               Aus Pendenzen
+                            </span>
+                          )}
+                          {!job.done && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900 dark:bg-amber-950/60 dark:text-amber-300">
+                              +{printBounty} 🪙
                             </span>
                           )}
                         </div>

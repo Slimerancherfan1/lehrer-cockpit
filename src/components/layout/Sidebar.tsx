@@ -11,11 +11,15 @@ import {
   Settings,
   ShieldAlert,
   Sparkles,
+  Sprout,
   Users,
 } from 'lucide-react';
 import type { CockpitState, NavTabId } from '../../types/cockpit';
 import { auditGrobplanung } from '../../services/planning/planningAudit';
 import { isTaskOverdue } from '../../utils/swissDate';
+import { countActionableWorldBadges } from '../../services/gamification/gamificationEngine';
+import { getRankTitleForLevel } from '../../data/gamificationCatalog';
+import { AvatarRenderer } from '../gamification/AvatarRenderer';
 
 interface NavItem {
   id: NavTabId;
@@ -47,6 +51,19 @@ export function Sidebar({
   );
   const openSabina = state.sabinaHandovers.filter((h) => !h.done).length;
   const openFeinplanungen = auditGrobplanung(state).unreviewedUpcomingLessons.length;
+  const worldBadges = countActionableWorldBadges(state.gamification);
+
+  const pinnedReward = state.gamification.realLifeRewards.find(
+    (r) => r.id === state.gamification.pinnedRewardId
+  );
+  const pinnedPct = pinnedReward
+    ? Math.min(
+        100,
+        Math.round(
+          (state.gamification.coins / Math.max(1, pinnedReward.coinCost)) * 100
+        )
+      )
+    : 0;
 
   const dailyItems: NavItem[] = [
     {
@@ -83,6 +100,12 @@ export function Sidebar({
       id: 'freitagscheck',
       label: 'Freitags-Check',
       icon: CalendarCheck,
+    },
+    {
+      id: 'welt',
+      label: 'Welt & Shop',
+      icon: Sprout,
+      badge: worldBadges > 0 ? worldBadges : undefined,
     },
   ];
 
@@ -198,30 +221,73 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* Kompakte Level & Streak-Box unten links */}
-      <div className="mt-5 rounded-xl border border-stone-200 bg-paper p-3.5 dark:border-slate-800 dark:bg-slate-950">
-        <div className="flex items-center justify-between text-xs font-semibold text-ink dark:text-slate-200">
-          <span className="flex items-center gap-1.5">
-            <Sparkles className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-            Level {state.gamification.level}
+      {/* Kompakte Hero-, Coin- & Sparziel-Box unten links */}
+      <button
+        type="button"
+        onClick={() => onSelect('welt')}
+        className="mt-5 w-full rounded-2xl border border-amber-200/80 bg-gradient-to-br from-amber-50/80 via-paper to-sky-50/70 p-3.5 text-left transition hover:border-amber-400 dark:border-slate-700 dark:from-slate-900 dark:via-slate-950 dark:to-indigo-950/40"
+      >
+        <div className="flex items-center gap-2.5">
+          <AvatarRenderer avatar={state.gamification.avatar} size="sm" />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-1 text-xs font-bold text-ink dark:text-white">
+              <span className="truncate">{state.gamification.avatar.name}</span>
+              <span className="shrink-0 font-mono text-[11px] text-amber-700 dark:text-amber-300">
+                Lv. {state.gamification.level}
+              </span>
+            </div>
+            <p className="truncate text-[10px] font-medium text-stone-500 dark:text-slate-400">
+              {getRankTitleForLevel(state.gamification.level)}
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-2.5 flex items-center justify-between font-mono text-xs font-bold">
+          <span className="text-amber-700 dark:text-amber-300">
+            🪙 {state.gamification.coins}
           </span>
-          <span className="font-mono text-stone-500 dark:text-slate-400">
+          <span className="text-sky-700 dark:text-sky-300">
+            ✨ {state.gamification.stars}
+          </span>
+          <span className="text-stone-500 dark:text-slate-400">
             {state.gamification.xp} XP
           </span>
         </div>
-        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-stone-200 dark:bg-slate-800">
+
+        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-stone-200 dark:bg-slate-800">
           <div
-            className="h-full rounded-full bg-amber-600 transition-all duration-300 dark:bg-amber-500"
+            className="h-full rounded-full bg-amber-500 transition-all duration-300"
             style={{ width: `${levelPct}%` }}
           />
         </div>
-        <div className="mt-2.5 flex items-center justify-between text-xs text-stone-500 dark:text-slate-400">
-          <span>Wochen-Streak</span>
+
+        {pinnedReward && (
+          <div className="mt-2.5 border-t border-amber-200/60 pt-2 dark:border-slate-800">
+            <div className="flex items-center justify-between text-[10px] font-semibold text-stone-600 dark:text-slate-300">
+              <span className="truncate">
+                {pinnedReward.emoji} {pinnedReward.title}
+              </span>
+              <span className="font-mono">{pinnedPct}%</span>
+            </div>
+            <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-stone-200 dark:bg-slate-800">
+              <div
+                className="h-full rounded-full bg-emerald-500"
+                style={{ width: `${pinnedPct}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="mt-2 flex items-center justify-between text-[11px] text-stone-500 dark:text-slate-400">
+          <span className="inline-flex items-center gap-1">
+            <Sparkles className="h-3 w-3 text-amber-500" />
+            Wochen-Streak
+          </span>
           <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-            {state.gamification.streakWeeks} Wochen
+            {state.gamification.streakWeeks} Wo.
           </span>
         </div>
-      </div>
+      </button>
     </aside>
   );
 }

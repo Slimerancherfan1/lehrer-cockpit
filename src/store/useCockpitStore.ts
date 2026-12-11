@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import type {
   AutomationMode,
   AutomationRuleId,
+  AvatarConfig,
+  BuildingKindId,
   CockpitMeta,
   CockpitState,
   CustomAutomationRule,
@@ -10,12 +12,15 @@ import type {
   LessonReviewState,
   LessonSlot,
   LessonStatus,
+  LootPopup,
   NavTabId,
   OfflineQueueItem,
   ParentTalkStatus,
   PendingCategory,
   PendingTask,
   PrintJob,
+  QuestCategory,
+  RealLifeRewardCategory,
   RuleSettings,
   SchoolWeek,
   Student,
@@ -24,8 +29,41 @@ import type {
   SyncStatusType,
   WeeklyCheckMark,
   WochenblattDocument,
+  WorldThemeId,
 } from '../types/cockpit';
 import { createDemoState } from '../data/demoState';
+import {
+  addCustomQuest,
+  addCustomRealLifeReward,
+  addGratitudeEntry,
+  buildWorldStructure,
+  buyCosmeticItem,
+  buyRealLifeReward,
+  buyWorldTheme,
+  claimDailyBlessing,
+  claimQuestReward,
+  claimWeeklyBossChest,
+  completeCustomQuest,
+  createFreshGamificationState,
+  deleteCustomQuest,
+  deleteCustomRealLifeReward,
+  ensureGamificationV2,
+  equipCosmeticItem,
+  equipWorldTheme,
+  grantActivityReward,
+  harvestAllTiles,
+  harvestTile,
+  redeemVoucher,
+  removeWorldStructure,
+  resetDailyQuests,
+  resetWeeklyQuests,
+  setPinnedReward,
+  spawnWeeklyBoss,
+  updateChfTrackerSettings,
+  upgradeWorldStructure,
+  type ActivityRewardParams,
+  type ActivityRewardResult,
+} from '../services/gamification/gamificationEngine';
 import {
   clearOfflineDb,
   loadStateFromOfflineDb,
@@ -96,12 +134,16 @@ interface UiSlice {
   guideFocusTarget: GuideFocusTarget | null;
   selectedLiveLessonId: string | null;
   planungSubTab: 'feinplanung' | 'grobplanung';
+  weltSubTab: 'world' | 'shop' | 'quests' | 'avatar' | 'faith';
+  lootPopups: LootPopup[];
 }
 
 interface CockpitStore extends UiSlice {
   state: CockpitState;
   hydrate: () => Promise<void>;
   setActiveTab: (tab: NavTabId) => void;
+  setWeltSubTab: (sub: 'world' | 'shop' | 'quests' | 'avatar' | 'faith') => void;
+  dismissLootPopup: (id: string) => void;
   setDebriefOpen: (open: boolean) => void;
   setSubstitutionOpen: (open: boolean) => void;
   setStudioWeekNumber: (weekNumber: number) => void;
@@ -255,6 +297,44 @@ interface CockpitStore extends UiSlice {
   ) => void;
   exportGradesToDrive: (examId: string) => Promise<void>;
 
+  // Gamification: Welt, Shop, Quests, Avatar, Glaube & Reset
+  claimQuest: (questId: string) => void;
+  claimBossChest: () => void;
+  buildStructure: (tileIndex: number, kind: BuildingKindId) => void;
+  upgradeStructure: (tileIndex: number) => void;
+  removeStructure: (tileIndex: number) => void;
+  harvestWorldTile: (tileIndex: number) => void;
+  harvestAllWorldTiles: () => void;
+  buyReward: (rewardId: string) => void;
+  redeemRewardVoucher: (voucherId: string, reflectionNote?: string) => void;
+  addCustomReward: (params: {
+    title: string;
+    description: string;
+    emoji: string;
+    category: RealLifeRewardCategory;
+    coinCost: number;
+    chfValue?: number;
+    durationMinutes?: number;
+  }) => void;
+  deleteCustomReward: (rewardId: string) => void;
+  pinRewardGoal: (rewardId?: string) => void;
+  updateChfSettings: (patch: { enableChfTracker?: boolean; chfPer100Coins?: number }) => void;
+  updateAvatar: (patch: Partial<AvatarConfig>) => void;
+  buyAndEquipCosmetic: (cosmeticId: string) => void;
+  equipCosmetic: (cosmeticId: string) => void;
+  buyAndEquipTheme: (themeId: WorldThemeId) => void;
+  equipTheme: (themeId: WorldThemeId) => void;
+  claimDailyBlessingAction: () => void;
+  addGratitudeEntryAction: (text: string, kind?: 'gratitude' | 'prayer') => void;
+  completeSelfcareQuestAction: () => void;
+  addCustomVerseAction: (reference: string, text: string) => void;
+  addCustomQuestAction: (title: string, coinReward: number, category?: QuestCategory) => void;
+  completeCustomQuestAction: (questId: string) => void;
+  deleteCustomQuestAction: (questId: string) => void;
+  resetDailyQuestsAction: () => void;
+  resetWeeklyQuestsAction: () => void;
+  resetGamificationToZero: () => void;
+
   // Drive Live-Sync & Konfliktschutz
   connectAndDiscoverDrive: () => Promise<void>;
   refreshFromDrive: () => Promise<void>;
@@ -295,7 +375,7 @@ function mergeRemoteCockpitState(
   localState: CockpitState,
   defaults: CockpitState
 ): CockpitState {
-  return {
+  return ensureGamificationV2({
     ...defaults,
     ...remote,
     meta: {
@@ -329,7 +409,7 @@ function mergeRemoteCockpitState(
         ...(remote.sync?.fileRegistry || {}),
       },
     },
-  };
+  });
 }
 
 function computeSyncStatus(state: CockpitState, browserOnline: boolean): SyncStatusType {
@@ -338,42 +418,6 @@ function computeSyncStatus(state: CockpitState, browserOnline: boolean): SyncSta
   if (state.sync.offlineQueue.length > 0) return 'pending_queue';
   if (state.meta.mode === 'demo') return 'demo';
   return 'synced';
-}
-
-function awardXp(
-  state: CockpitState,
-  xpDelta: number,
-  questUpdates?: Array<{ id: string; increment?: number; setValue?: number }>
-): CockpitState {
-  const newXp = Math.max(0, state.gamification.xp + xpDelta);
-  const newLevel = Math.floor(newXp / 150) + 1;
-  let nextQuests = state.gamification.quests;
-
-  if (questUpdates && questUpdates.length > 0) {
-    nextQuests = nextQuests.map((q) => {
-      const upd = questUpdates.find((u) => u.id === q.id);
-      if (!upd) return q;
-      const nextCurrent =
-        upd.setValue !== undefined
-          ? Math.min(q.target, upd.setValue)
-          : Math.min(q.target, q.current + (upd.increment || 0));
-      return {
-        ...q,
-        current: nextCurrent,
-        completed: nextCurrent >= q.target,
-      };
-    });
-  }
-
-  return {
-    ...state,
-    gamification: {
-      ...state.gamification,
-      xp: newXp,
-      level: newLevel,
-      quests: nextQuests,
-    },
-  };
 }
 
 function enqueueIfNeeded(
@@ -459,6 +503,70 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
     });
   };
 
+  const pushLootPopup = (popup: Omit<LootPopup, 'id'>) => {
+    const id = `loot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    set((store) => ({
+      lootPopups: [...store.lootPopups.slice(-3), { ...popup, id }],
+    }));
+    setTimeout(() => {
+      set((store) => ({
+        lootPopups: store.lootPopups.filter((p) => p.id !== id),
+      }));
+    }, 3800);
+  };
+
+  const applyReward = (
+    prev: CockpitState,
+    params: ActivityRewardParams,
+    options?: {
+      popupTitle?: string;
+      accent?: LootPopup['accent'];
+      skipSound?: boolean;
+      extraConfetti?: boolean;
+    }
+  ): { nextState: CockpitState; result: ActivityRewardResult } => {
+    const result = grantActivityReward(prev, params);
+    const soundEnabled = result.nextState.meta.soundEnabled;
+
+    if (!options?.skipSound) {
+      if (result.leveledUp || result.bossJustDefeated) {
+        playSubtleCheckSound(soundEnabled, 'levelup');
+      } else {
+        playSubtleCheckSound(soundEnabled, 'coin');
+      }
+    }
+
+    if (result.leveledUp || result.bossJustDefeated || options?.extraConfetti) {
+      triggerSubtleConfetti(result.leveledUp || result.bossJustDefeated ? 'gold' : 'celebration');
+    }
+
+    if (result.earnedCoins > 0 || result.earnedXp > 0 || result.earnedStars > 0) {
+      pushLootPopup({
+        title: options?.popupTitle || params.label,
+        coins: result.earnedCoins || undefined,
+        stars: result.earnedStars || undefined,
+        xp: result.earnedXp || undefined,
+        accent: options?.accent || 'gold',
+      });
+    }
+
+    if (result.leveledUp) {
+      pushLootPopup({
+        title: `Level ${result.newLevel} erreicht!`,
+        accent: 'violet',
+      });
+    }
+
+    if (result.bossJustDefeated) {
+      pushLootPopup({
+        title: `Wochen-Boss besiegt! Truhe wartet in der Welt!`,
+        accent: 'emerald',
+      });
+    }
+
+    return { nextState: result.nextState, result };
+  };
+
   return {
     state: createDemoState(),
     hydrated: false,
@@ -475,11 +583,13 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
     guideFocusTarget: null,
     selectedLiveLessonId: null,
     planungSubTab: 'feinplanung',
+    weltSubTab: 'world',
+    lootPopups: [],
 
     async hydrate() {
       const saved = await loadStateFromOfflineDb();
       const defaults = createDemoState();
-      const base: CockpitState = saved
+      const rawBase: CockpitState = saved
         ? {
             ...defaults,
             ...saved,
@@ -495,6 +605,8 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
             undoHistory: saved.undoHistory || [],
           }
         : defaults;
+
+      const base = ensureGamificationV2(rawBase);
 
       if (
         (base.meta.mode === 'live' && base.meta.useRealDate !== false) ||
@@ -523,6 +635,16 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
 
     setActiveTab(tab) {
       set({ activeTab: tab });
+    },
+
+    setWeltSubTab(sub) {
+      set({ weltSubTab: sub });
+    },
+
+    dismissLootPopup(id) {
+      set((store) => ({
+        lootPopups: store.lootPopups.filter((p) => p.id !== id),
+      }));
     },
 
     setSelectedLiveLessonId(id) {
@@ -724,7 +846,6 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
 
     setLessonStatus(lessonId, status) {
       const sound = get().state.meta.soundEnabled;
-      playSubtleCheckSound(sound, status === 'done' ? 'complete' : 'tick');
 
       persistAndSet(
         (prev) => {
@@ -736,7 +857,20 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
             ),
           };
           if (status === 'done' && target?.status !== 'done') {
-            next = awardXp(next, 15);
+            next = applyReward(
+              next,
+              {
+                source: 'lesson',
+                baseCoins: 25,
+                baseXp: 20,
+                bossDamage: 12,
+                label: `Lektion erledigt: ${target?.title || lessonId}`,
+                questUpdates: [{ id: 'q-daily-lessons', increment: 1 }],
+              },
+              { popupTitle: 'Lektion abgeschlossen!' }
+            ).nextState;
+          } else {
+            playSubtleCheckSound(sound, 'tick');
           }
           if (target?.subject === 'mi' && target.halfClass === 'HK_A') {
             next = runMiHalfClassSyncRule(next, lessonId);
@@ -974,7 +1108,18 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
           };
 
           if (willBeReviewed && !wasReviewed) {
-            next = awardXp(next, 15);
+            next = applyReward(
+              next,
+              {
+                source: 'lesson',
+                baseCoins: 20,
+                baseXp: 15,
+                bossDamage: 10,
+                label: 'Feinplanung durchdacht',
+                questUpdates: [{ id: 'q-weekly-feinplanung', increment: 1 }],
+              },
+              { popupTitle: 'Feinplanung durchdacht!' }
+            ).nextState;
           }
           return next;
         },
@@ -1181,13 +1326,24 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
     },
 
     submitDebrief(parsed) {
-      const sound = get().state.meta.soundEnabled;
-      playSubtleCheckSound(sound, 'complete');
-
+      let earnedCoins = 45;
       persistAndSet(
         (prev) => {
           const applied = applyDebriefResult(prev, parsed);
-          return awardXp(applied, 40, [{ id: 'q-daily-debrief', increment: 1 }]);
+          const reward = applyReward(
+            applied,
+            {
+              source: 'debrief',
+              baseCoins: 45,
+              baseXp: 40,
+              bossDamage: 18,
+              label: '30-Sek.-Debrief erfasst',
+              questUpdates: [{ id: 'q-daily-debrief', increment: 1 }],
+            },
+            { popupTitle: '30-Sek.-Debrief verarbeitet!' }
+          );
+          earnedCoins = reward.result.earnedCoins;
+          return reward.nextState;
         },
         {
           actionType: 'sync_sheet_observations',
@@ -1196,7 +1352,7 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
         }
       );
       set({ debriefOpen: false });
-      get().showToast('30-Sek.-Debrief verarbeitet (+40 XP).');
+      get().showToast(`30-Sek.-Debrief verarbeitet (+${earnedCoins} 🪙 · +40 XP).`);
     },
 
     togglePendingStatus(taskId) {
@@ -1212,8 +1368,6 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
                 ? 'done'
                 : 'open';
 
-          playSubtleCheckSound(sound, nextStatus === 'done' ? 'complete' : 'tick');
-
           let next: CockpitState = {
             ...prev,
             pendingTasks: prev.pendingTasks.map((t) =>
@@ -1224,7 +1378,20 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
             ),
           };
           if (nextStatus === 'done' && current.status !== 'done') {
-            next = awardXp(next, 20, [{ id: 'q-daily-pendenzen', increment: 1 }]);
+            next = applyReward(
+              next,
+              {
+                source: 'pendenz',
+                baseCoins: 20,
+                baseXp: 20,
+                bossDamage: 10,
+                label: `Pendenz erledigt: ${current.title}`,
+                questUpdates: [{ id: 'q-daily-pendenzen', increment: 1 }],
+              },
+              { popupTitle: 'Pendenz abgehakt!' }
+            ).nextState;
+          } else {
+            playSubtleCheckSound(sound, 'tick');
           }
           return next;
         },
@@ -1293,13 +1460,6 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
           const allDone = updatedJobs.length > 0 && doneCount === updatedJobs.length;
           const toggledJob = updatedJobs.find((j) => j.id === jobId);
 
-          if (allDone) {
-            playSubtleCheckSound(sound, 'complete');
-            triggerSubtleConfetti();
-          } else if (toggledJob?.done) {
-            playSubtleCheckSound(sound, 'tick');
-          }
-
           let nextPendingTasks = prev.pendingTasks;
           if (toggledJob?.linkedTaskId) {
             nextPendingTasks = prev.pendingTasks.map((t) =>
@@ -1314,10 +1474,34 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
             pendingTasks: nextPendingTasks,
             printJobs: updatedJobs,
           };
-          const bonusXp = allDone ? 30 : toggledJob?.done ? 10 : 0;
-          next = awardXp(next, bonusXp, [
-            { id: 'q-weekly-print', setValue: doneCount },
-          ]);
+
+          if (toggledJob?.done) {
+            next = applyReward(
+              next,
+              {
+                source: 'print',
+                baseCoins: allDone ? 100 : 25,
+                baseXp: allDone ? 60 : 15,
+                baseStars: allDone ? 1 : 0,
+                bossDamage: allDone ? 28 : 12,
+                label: allDone
+                  ? `Kompletter Druck-Batch fertig! (${toggledJob.title})`
+                  : `Gedruckt: ${toggledJob.title}`,
+                questUpdates: [
+                  { id: 'q-daily-print-one', increment: 1 },
+                  { id: 'q-weekly-print-3', increment: 1 },
+                  ...(allDone ? [{ id: 'q-weekly-print-all', setValue: 1 }] : []),
+                ],
+              },
+              {
+                popupTitle: allDone ? 'Druck-Batch komplett! 🎉' : 'Druckauftrag erledigt!',
+                accent: allDone ? 'emerald' : 'gold',
+                extraConfetti: allDone,
+              }
+            ).nextState;
+          } else {
+            playSubtleCheckSound(sound, 'tick');
+          }
           return next;
         },
         {
@@ -1452,13 +1636,24 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
               ...next.automationLogs.slice(1),
             ];
           }
-          next = awardXp(next, 25);
+          next = applyReward(
+            next,
+            {
+              source: 'week',
+              baseCoins: 25,
+              baseXp: 20,
+              bossDamage: 12,
+              label: `Freigabe: ${proposal?.title || proposalId}`,
+            },
+            { popupTitle: '1-Klick-Freigabe!' }
+          ).nextState;
           if (proposal?.payload.type === 'week_close') {
             next = {
               ...next,
               gamification: {
                 ...next.gamification,
                 streakWeeks: next.gamification.streakWeeks + 1,
+                weeklyBoss: spawnWeeklyBoss(next.meta.currentWeekNumber),
               },
             };
           }
@@ -1483,7 +1678,6 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
     triggerWeekClose() {
       const prevWeek = get().state.meta.currentWeekNumber;
       const rule2 = get().state.automationRules.find((r) => r.id === 'week_close');
-      const sound = get().state.meta.soundEnabled;
 
       persistAndSet(
         (prev) => {
@@ -1494,10 +1688,31 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
           const snapId = base.undoHistory[0]?.id;
           let next = triggerWeekCloseRule(base);
           if (next.meta.currentWeekNumber > prevWeek) {
-            playSubtleCheckSound(sound, 'complete');
-            triggerSubtleConfetti();
-            next = awardXp(next, 60);
-            next.gamification.streakWeeks += 1;
+            next = applyReward(
+              next,
+              {
+                source: 'week',
+                baseCoins: 100,
+                baseXp: 60,
+                baseStars: 2,
+                bossDamage: 35,
+                label: `Schulwoche KW ${prevWeek} abgeschlossen!`,
+                questUpdates: [{ id: 'q-weekly-close', increment: 1 }],
+              },
+              {
+                popupTitle: `KW ${prevWeek} abgeschlossen!`,
+                accent: 'emerald',
+                extraConfetti: true,
+              }
+            ).nextState;
+            next = {
+              ...next,
+              gamification: {
+                ...next.gamification,
+                streakWeeks: next.gamification.streakWeeks + 1,
+                weeklyBoss: spawnWeeklyBoss(next.meta.currentWeekNumber),
+              },
+            };
             if (snapId && next.automationLogs[0]) {
               next.automationLogs = [
                 { ...next.automationLogs[0], undoSnapshotId: snapId },
@@ -1516,7 +1731,7 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
 
       if (rule2?.mode === 'auto') {
         set({ studioWeekNumber: prevWeek + 1 });
-        get().showToast(`KW ${prevWeek} abgeschlossen & KW ${prevWeek + 1} aktiviert (+60 XP).`);
+        get().showToast(`KW ${prevWeek} abgeschlossen & KW ${prevWeek + 1} aktiviert (+100 🪙 · +60 XP).`);
       } else {
         get().showToast('Wochenabschluss-Vorschlag zur 1-Klick-Freigabe erstellt.');
       }
@@ -1596,20 +1811,40 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
 
     toggleExamMilestone(examId, step) {
       const sound = get().state.meta.soundEnabled;
-      playSubtleCheckSound(sound, 'tick');
       persistAndSet(
-        (prev) => ({
-          ...prev,
-          exams: prev.exams.map((ex) => {
-            if (ex.id !== examId) return ex;
-            return {
-              ...ex,
-              milestones: ex.milestones.map((m) =>
-                m.step === step ? { ...m, done: !m.done } : m
-              ),
-            };
-          }),
-        }),
+        (prev) => {
+          const exam = prev.exams.find((ex) => ex.id === examId);
+          const milestone = exam?.milestones.find((m) => m.step === step);
+          const willComplete = milestone ? !milestone.done : false;
+          let next: CockpitState = {
+            ...prev,
+            exams: prev.exams.map((ex) => {
+              if (ex.id !== examId) return ex;
+              return {
+                ...ex,
+                milestones: ex.milestones.map((m) =>
+                  m.step === step ? { ...m, done: !m.done } : m
+                ),
+              };
+            }),
+          };
+          if (willComplete) {
+            next = applyReward(
+              next,
+              {
+                source: 'exam',
+                baseCoins: 15,
+                baseXp: 15,
+                bossDamage: 8,
+                label: `Prüfungs-Meilenstein ${step} (${exam?.title || examId})`,
+              },
+              { popupTitle: 'Prüfungs-Meilenstein!' }
+            ).nextState;
+          } else {
+            playSubtleCheckSound(sound, 'tick');
+          }
+          return next;
+        },
         {
           actionType: 'save_cockpit_state',
           targetKey: examId,
@@ -1687,10 +1922,10 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
 
     setWeeklyCheckMark(weekNumber, studentId, mark) {
       const sound = get().state.meta.soundEnabled;
-      playSubtleCheckSound(sound, 'tick');
       persistAndSet(
         (prev) => {
           const weekMap = { ...(prev.weeklyChecks[weekNumber] || {}) };
+          const hadMark = Boolean(weekMap[studentId]);
           weekMap[studentId] = mark;
           const completedCount = Object.values(weekMap).filter(Boolean).length;
           let next: CockpitState = {
@@ -1700,9 +1935,31 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
               [weekNumber]: weekMap,
             },
           };
-          next = awardXp(next, 2, [
-            { id: 'q-weekly-check', setValue: completedCount },
-          ]);
+          if (mark && !hadMark) {
+            next = applyReward(
+              next,
+              {
+                source: 'friday',
+                baseCoins: 3,
+                baseXp: 2,
+                bossDamage: 2,
+                label: 'Freitags-Check erfasst',
+                questUpdates: [{ id: 'q-weekly-check', setValue: completedCount }],
+                growWorld: false,
+              },
+              { skipSound: true }
+            ).nextState;
+          } else {
+            next = grantActivityReward(next, {
+              source: 'friday',
+              baseCoins: 0,
+              baseXp: 0,
+              label: 'Freitags-Check angepasst',
+              questUpdates: [{ id: 'q-weekly-check', setValue: completedCount }],
+              growWorld: false,
+            }).nextState;
+          }
+          playSubtleCheckSound(sound, 'tick');
           return next;
         },
         {
@@ -1714,8 +1971,6 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
     },
 
     markAllRemainingOk(weekNumber) {
-      const sound = get().state.meta.soundEnabled;
-      playSubtleCheckSound(sound, 'complete');
       persistAndSet(
         (prev) => {
           const weekMap = { ...(prev.weeklyChecks[weekNumber] || {}) };
@@ -1731,9 +1986,21 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
               [weekNumber]: weekMap,
             },
           };
-          next = awardXp(next, 20, [
-            { id: 'q-weekly-check', setValue: prev.students.length },
-          ]);
+          next = applyReward(
+            next,
+            {
+              source: 'friday',
+              baseCoins: 35,
+              baseXp: 25,
+              baseStars: 1,
+              bossDamage: 15,
+              label: `Freitags-Check KW ${weekNumber} komplett!`,
+              questUpdates: [
+                { id: 'q-weekly-check', setValue: prev.students.length },
+              ],
+            },
+            { popupTitle: 'Freitags-Check komplett!', accent: 'emerald' }
+          ).nextState;
           return next;
         },
         {
@@ -1753,7 +2020,8 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
             status: 'open' as const,
             sentences: '',
           };
-          return {
+          const becameDone = patch.status === 'done' && current.status !== 'done';
+          let next: CockpitState = {
             ...prev,
             parentTalks: {
               ...prev.parentTalks,
@@ -1764,6 +2032,21 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
               },
             },
           };
+          if (becameDone) {
+            next = applyReward(
+              next,
+              {
+                source: 'team',
+                baseCoins: 20,
+                baseXp: 15,
+                bossDamage: 10,
+                label: 'Elterngespräch abgeschlossen',
+                questUpdates: [{ id: 'q-weekly-team', increment: 1 }],
+              },
+              { popupTitle: 'Elterngespräch erledigt!' }
+            ).nextState;
+          }
+          return next;
         },
         {
           actionType: 'save_cockpit_state',
@@ -1775,14 +2058,34 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
 
     toggleSabinaHandover(id) {
       const sound = get().state.meta.soundEnabled;
-      playSubtleCheckSound(sound, 'tick');
       persistAndSet(
-        (prev) => ({
-          ...prev,
-          sabinaHandovers: prev.sabinaHandovers.map((h) =>
-            h.id === id ? { ...h, done: !h.done } : h
-          ),
-        }),
+        (prev) => {
+          const target = prev.sabinaHandovers.find((h) => h.id === id);
+          const willBeDone = target ? !target.done : false;
+          let next: CockpitState = {
+            ...prev,
+            sabinaHandovers: prev.sabinaHandovers.map((h) =>
+              h.id === id ? { ...h, done: !h.done } : h
+            ),
+          };
+          if (willBeDone) {
+            next = applyReward(
+              next,
+              {
+                source: 'team',
+                baseCoins: 20,
+                baseXp: 15,
+                bossDamage: 10,
+                label: `Sabina-Übergabe: ${target?.title || id}`,
+                questUpdates: [{ id: 'q-weekly-team', increment: 1 }],
+              },
+              { popupTitle: 'Übergabe erledigt!' }
+            ).nextState;
+          } else {
+            playSubtleCheckSound(sound, 'tick');
+          }
+          return next;
+        },
         {
           actionType: 'save_cockpit_state',
           targetKey: id,
@@ -1942,6 +2245,485 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
           err instanceof Error ? err.message : 'Sheets-Export fehlgeschlagen.'
         );
       }
+    },
+
+    claimQuest(questId) {
+      const sound = get().state.meta.soundEnabled;
+      let outcome = { claimed: false, coins: 0, xp: 0, stars: 0, leveledUp: false };
+      persistAndSet(
+        (prev) => {
+          const res = claimQuestReward(prev, questId);
+          outcome = res;
+          return res.nextState;
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: `quest-claim-${questId}`,
+          description: 'Quest-Belohnung eingesammelt',
+        }
+      );
+      if (outcome.claimed) {
+        playSubtleCheckSound(sound, outcome.leveledUp ? 'levelup' : 'quest');
+        triggerSubtleConfetti(outcome.leveledUp ? 'gold' : 'celebration');
+        pushLootPopup({
+          title: 'Quest-Loot abgeholt!',
+          coins: outcome.coins,
+          stars: outcome.stars || undefined,
+          xp: outcome.xp,
+          accent: 'emerald',
+        });
+      }
+    },
+
+    claimBossChest() {
+      const sound = get().state.meta.soundEnabled;
+      let outcome = { claimed: false, coins: 0, xp: 0, stars: 0 };
+      persistAndSet(
+        (prev) => {
+          const res = claimWeeklyBossChest(prev);
+          outcome = res;
+          return res.nextState;
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: 'boss-chest',
+          description: 'Wochen-Boss-Truhe geöffnet',
+        }
+      );
+      if (outcome.claimed) {
+        playSubtleCheckSound(sound, 'levelup');
+        triggerSubtleConfetti('gold');
+        pushLootPopup({
+          title: 'Boss-Schatztruhe geöffnet!',
+          coins: outcome.coins,
+          stars: outcome.stars,
+          xp: outcome.xp,
+          accent: 'gold',
+        });
+      }
+    },
+
+    buildStructure(tileIndex, kind) {
+      const sound = get().state.meta.soundEnabled;
+      let ok = false;
+      let reason: string | undefined;
+      persistAndSet(
+        (prev) => {
+          const res = buildWorldStructure(prev, tileIndex, kind);
+          ok = res.ok;
+          reason = res.reason;
+          return res.nextState;
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: `world-build-${tileIndex}`,
+          description: `Bauwerk errichtet (${kind})`,
+        }
+      );
+      if (ok) {
+        playSubtleCheckSound(sound, 'shop');
+        get().showToast('Neues Bauwerk auf deiner Insel errichtet!');
+      } else if (reason) {
+        get().showToast(reason);
+      }
+    },
+
+    upgradeStructure(tileIndex) {
+      const sound = get().state.meta.soundEnabled;
+      let ok = false;
+      let reason: string | undefined;
+      persistAndSet(
+        (prev) => {
+          const res = upgradeWorldStructure(prev, tileIndex);
+          ok = res.ok;
+          reason = res.reason;
+          return res.nextState;
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: `world-upgrade-${tileIndex}`,
+          description: 'Bauwerk ausgebaut',
+        }
+      );
+      if (ok) {
+        playSubtleCheckSound(sound, 'quest');
+        triggerSubtleConfetti('subtle');
+        get().showToast('Bauwerk erfolgreich ausgebaut!');
+      } else if (reason) {
+        get().showToast(reason);
+      }
+    },
+
+    removeStructure(tileIndex) {
+      const sound = get().state.meta.soundEnabled;
+      let refunded = 0;
+      persistAndSet((prev) => {
+        const res = removeWorldStructure(prev, tileIndex);
+        refunded = res.refundedCoins;
+        return res.nextState;
+      });
+      if (refunded > 0) {
+        playSubtleCheckSound(sound, 'tick');
+        get().showToast(`Feld geräumt (+${refunded} 🪙 Erstattung).`);
+      }
+    },
+
+    harvestWorldTile(tileIndex) {
+      const sound = get().state.meta.soundEnabled;
+      let harvested = false;
+      let coins = 0;
+      let stars = 0;
+      persistAndSet(
+        (prev) => {
+          const res = harvestTile(prev, tileIndex);
+          harvested = res.harvested;
+          coins = res.coins;
+          stars = res.stars;
+          return res.nextState;
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: `harvest-${tileIndex}`,
+          description: 'Insel-Ernte eingesammelt',
+        }
+      );
+      if (harvested) {
+        playSubtleCheckSound(sound, 'harvest');
+        pushLootPopup({
+          title: 'Ernte eingesammelt!',
+          coins,
+          stars: stars || undefined,
+          accent: 'gold',
+        });
+      }
+    },
+
+    harvestAllWorldTiles() {
+      const sound = get().state.meta.soundEnabled;
+      let count = 0;
+      let totalCoins = 0;
+      let totalStars = 0;
+      persistAndSet(
+        (prev) => {
+          const res = harvestAllTiles(prev);
+          count = res.count;
+          totalCoins = res.totalCoins;
+          totalStars = res.totalStars;
+          return res.nextState;
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: 'harvest-all',
+          description: 'Alle Ernten eingesammelt',
+        }
+      );
+      if (count > 0) {
+        playSubtleCheckSound(sound, 'harvest');
+        triggerSubtleConfetti('gold');
+        pushLootPopup({
+          title: `${count} Ernten eingesammelt!`,
+          coins: totalCoins,
+          stars: totalStars || undefined,
+          accent: 'gold',
+        });
+      }
+    },
+
+    buyReward(rewardId) {
+      const sound = get().state.meta.soundEnabled;
+      let ok = false;
+      let title = '';
+      let reason: string | undefined;
+      persistAndSet(
+        (prev) => {
+          const res = buyRealLifeReward(prev, rewardId);
+          ok = res.ok;
+          reason = res.reason;
+          title = res.voucher?.title || '';
+          return res.nextState;
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: `buy-reward-${rewardId}`,
+          description: 'Reallife-Belohnung freigeschaltet',
+        }
+      );
+      if (ok) {
+        playSubtleCheckSound(sound, 'levelup');
+        triggerSubtleConfetti('celebration');
+        get().showToast(`Gutschein freigeschaltet: «${title}»! Du findest ihn unter Meine Gutscheine.`);
+      } else if (reason) {
+        get().showToast(reason);
+      }
+    },
+
+    redeemRewardVoucher(voucherId, reflectionNote) {
+      const sound = get().state.meta.soundEnabled;
+      let ok = false;
+      persistAndSet(
+        (prev) => {
+          const res = redeemVoucher(prev, voucherId, reflectionNote);
+          ok = res.ok;
+          return res.nextState;
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: `redeem-${voucherId}`,
+          description: 'Reallife-Belohnung eingelöst',
+        }
+      );
+      if (ok) {
+        playSubtleCheckSound(sound, 'blessing');
+        triggerSubtleConfetti('gold');
+        get().showToast('Wunderbar! Geniesse deine verdiente Belohnung im echten Leben!');
+      }
+    },
+
+    addCustomReward(params) {
+      persistAndSet(
+        (prev) => addCustomRealLifeReward(prev, params),
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: 'custom-reward',
+          description: `Eigene Belohnung erstellt: ${params.title}`,
+        }
+      );
+      get().showToast(`Eigene Belohnung «${params.title}» im Shop gespeichert.`);
+    },
+
+    deleteCustomReward(rewardId) {
+      persistAndSet((prev) => deleteCustomRealLifeReward(prev, rewardId));
+    },
+
+    pinRewardGoal(rewardId) {
+      persistAndSet((prev) => setPinnedReward(prev, rewardId));
+      get().showToast(
+        rewardId
+          ? 'Sparziel im Cockpit & Sidebar angepinnt.'
+          : 'Sparziel-Pin entfernt.'
+      );
+    },
+
+    updateChfSettings(patch) {
+      persistAndSet((prev) => updateChfTrackerSettings(prev, patch));
+    },
+
+    updateAvatar(patch) {
+      persistAndSet((prev) => ({
+        ...prev,
+        gamification: {
+          ...prev.gamification,
+          avatar: { ...prev.gamification.avatar, ...patch },
+        },
+      }));
+    },
+
+    buyAndEquipCosmetic(cosmeticId) {
+      const sound = get().state.meta.soundEnabled;
+      let ok = false;
+      let reason: string | undefined;
+      persistAndSet((prev) => {
+        const res = buyCosmeticItem(prev, cosmeticId);
+        ok = res.ok;
+        reason = res.reason;
+        return res.nextState;
+      });
+      if (ok) {
+        playSubtleCheckSound(sound, 'shop');
+        get().showToast('Stil freigeschaltet & direkt ausgerüstet!');
+      } else if (reason) {
+        get().showToast(reason);
+      }
+    },
+
+    equipCosmetic(cosmeticId) {
+      const sound = get().state.meta.soundEnabled;
+      playSubtleCheckSound(sound, 'tick');
+      persistAndSet((prev) => equipCosmeticItem(prev, cosmeticId));
+    },
+
+    buyAndEquipTheme(themeId) {
+      const sound = get().state.meta.soundEnabled;
+      let ok = false;
+      let reason: string | undefined;
+      persistAndSet((prev) => {
+        const res = buyWorldTheme(prev, themeId);
+        ok = res.ok;
+        reason = res.reason;
+        return res.nextState;
+      });
+      if (ok) {
+        playSubtleCheckSound(sound, 'levelup');
+        triggerSubtleConfetti('celebration');
+        get().showToast('Neues Welt-Thema aktiviert!');
+      } else if (reason) {
+        get().showToast(reason);
+      }
+    },
+
+    equipTheme(themeId) {
+      const sound = get().state.meta.soundEnabled;
+      playSubtleCheckSound(sound, 'tick');
+      persistAndSet((prev) => equipWorldTheme(prev, themeId));
+    },
+
+    claimDailyBlessingAction() {
+      const sound = get().state.meta.soundEnabled;
+      const dateIso = get().state.meta.activeDemoDate;
+      let claimed = false;
+      let coins = 0;
+      let stars = 0;
+      persistAndSet(
+        (prev) => {
+          const res = claimDailyBlessing(prev, dateIso);
+          claimed = !res.alreadyClaimed;
+          coins = res.coins;
+          stars = res.stars;
+          return res.nextState;
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: `blessing-${dateIso}`,
+          description: 'Morgen-Segen abgeholt',
+        }
+      );
+      if (claimed) {
+        playSubtleCheckSound(sound, 'blessing');
+        pushLootPopup({
+          title: 'Morgen-Segen empfangen 🕊️',
+          coins,
+          stars,
+          xp: 15,
+          accent: 'sky',
+        });
+      } else {
+        get().showToast('Heutigen Segens-Impuls bereits abgeholt.');
+      }
+    },
+
+    addGratitudeEntryAction(text, kind = 'gratitude') {
+      const sound = get().state.meta.soundEnabled;
+      const dateIso = get().state.meta.activeDemoDate;
+      let coins = 0;
+      let stars = 0;
+      persistAndSet(
+        (prev) => {
+          const res = addGratitudeEntry(prev, text, dateIso, kind);
+          coins = res.earnedCoins;
+          stars = res.earnedStars;
+          return res.nextState;
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: `gratitude-${dateIso}`,
+          description: 'Dankbarkeits-Eintrag hinzugefügt',
+        }
+      );
+      if (coins > 0 || stars > 0) {
+        playSubtleCheckSound(sound, 'blessing');
+        pushLootPopup({
+          title: 'Dankbarkeits-Moment geteilt 🙏',
+          coins,
+          stars,
+          xp: 15,
+          accent: 'emerald',
+        });
+      } else {
+        playSubtleCheckSound(sound, 'tick');
+        get().showToast('In deinem Dankbarkeits-Tagebuch gespeichert.');
+      }
+    },
+
+    completeSelfcareQuestAction() {
+      persistAndSet(
+        (prev) =>
+          applyReward(
+            prev,
+            {
+              source: 'faith',
+              baseCoins: 20,
+              baseXp: 15,
+              bossDamage: 8,
+              label: 'Bewusste Pause ohne Bildschirm',
+              questUpdates: [{ id: 'q-daily-selfcare', setValue: 1 }],
+            },
+            { popupTitle: 'Achtsame Pause genossen 🌿', accent: 'emerald' }
+          ).nextState
+      );
+    },
+
+    addCustomVerseAction(reference, text) {
+      if (!reference.trim() || !text.trim()) return;
+      persistAndSet((prev) => ({
+        ...prev,
+        gamification: {
+          ...prev.gamification,
+          customVerses: [
+            {
+              id: `cverse-${Date.now()}`,
+              reference: reference.trim(),
+              text: text.trim(),
+            },
+            ...prev.gamification.customVerses,
+          ],
+        },
+      }));
+      get().showToast('Eigenen Bibelvers zu deinen Impulsen hinzugefügt.');
+    },
+
+    addCustomQuestAction(title, coinReward, category = 'custom') {
+      persistAndSet((prev) => addCustomQuest(prev, title, coinReward, category));
+      get().showToast(`Eigene Quest «${title}» erstellt.`);
+    },
+
+    completeCustomQuestAction(questId) {
+      const sound = get().state.meta.soundEnabled;
+      let earnedCoins = 0;
+      persistAndSet((prev) => {
+        const res = completeCustomQuest(prev, questId);
+        earnedCoins = res.earnedCoins;
+        return res.nextState;
+      });
+      if (earnedCoins > 0) {
+        playSubtleCheckSound(sound, 'quest');
+        pushLootPopup({
+          title: 'Eigene Quest erfüllt! ⭐',
+          coins: earnedCoins,
+          accent: 'emerald',
+        });
+      }
+    },
+
+    deleteCustomQuestAction(questId) {
+      persistAndSet((prev) => deleteCustomQuest(prev, questId));
+    },
+
+    resetDailyQuestsAction() {
+      persistAndSet((prev) => resetDailyQuests(prev));
+      get().showToast('Tages-Quests für heute frisch gestartet.');
+    },
+
+    resetWeeklyQuestsAction() {
+      persistAndSet((prev) => resetWeeklyQuests(prev));
+      get().showToast('Wochen-Quests zurückgesetzt.');
+    },
+
+    resetGamificationToZero() {
+      persistAndSet(
+        (prev) => ({
+          ...prev,
+          gamification: createFreshGamificationState(
+            prev.meta.currentWeekNumber,
+            prev.meta.teacherPrimary
+          ),
+        }),
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: 'gamification-reset',
+          description: 'Gamification sauber auf Level 0 / 0 Coins zurückgesetzt',
+        }
+      );
+      get().showToast('Alles auf Null zurückgesetzt: Level 0 · 0 Coins · frischer Start!');
     },
 
     async connectAndDiscoverDrive() {

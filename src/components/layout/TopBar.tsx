@@ -2,14 +2,22 @@ import {
   AlertTriangle,
   Cloud,
   CloudOff,
+  Coins,
+  Flame,
   Moon,
   RefreshCw,
+  Star,
   Sun,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import type { CockpitState } from '../../types/cockpit';
 import { formatSwissWeekdayDate, getTodayIsoDate } from '../../utils/swissDate';
+import {
+  countActionableWorldBadges,
+  getComboMultiplier,
+} from '../../services/gamification/gamificationEngine';
+import { AvatarRenderer } from '../gamification/AvatarRenderer';
 
 export function TopBar({
   state,
@@ -17,6 +25,7 @@ export function TopBar({
   onToggleDark,
   onToggleSound,
   onOpenSettings,
+  onOpenWelt,
   onFlushQueue,
   onOpenConflict,
   onUseTodayDate,
@@ -27,6 +36,7 @@ export function TopBar({
   onToggleDark: () => void;
   onToggleSound: () => void;
   onOpenSettings: () => void;
+  onOpenWelt: () => void;
   onFlushQueue: () => void;
   onOpenConflict: () => void;
   onUseTodayDate: () => void;
@@ -35,6 +45,8 @@ export function TopBar({
   const queueLen = state.sync.offlineQueue.length;
   const conflictLen = state.sync.conflicts.length;
   const isTodayActive = state.meta.activeDemoDate === getTodayIsoDate();
+  const worldActionCount = countActionableWorldBadges(state.gamification);
+  const comboMult = getComboMultiplier(state.gamification.comboCount);
 
   const renderSyncPill = () => {
     if (conflictLen > 0) {
@@ -139,6 +151,34 @@ export function TopBar({
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenWelt}
+            title="Zur Lehrer-Welt, Farm & Reallife-Shop"
+            className="relative inline-flex items-center gap-2 rounded-full border border-amber-300/80 bg-amber-50/90 px-2.5 py-1 text-xs font-bold text-amber-950 transition hover:bg-amber-100 active:scale-95 dark:border-amber-700/70 dark:bg-amber-950/50 dark:text-amber-100 dark:hover:bg-amber-950"
+          >
+            <AvatarRenderer avatar={state.gamification.avatar} size="xs" />
+            <span className="inline-flex items-center gap-1 font-mono">
+              <Coins className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+              {state.gamification.coins}
+            </span>
+            <span className="hidden items-center gap-0.5 font-mono text-sky-700 sm:inline-flex dark:text-sky-300">
+              <Star className="h-3 w-3 fill-current" />
+              {state.gamification.stars}
+            </span>
+            {comboMult > 1 && (
+              <span className="hidden items-center gap-0.5 rounded-full bg-orange-500 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-white md:inline-flex">
+                <Flame className="h-2.5 w-2.5" />
+                x{comboMult}
+              </span>
+            )}
+            {worldActionCount > 0 && (
+              <span className="inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-emerald-600 px-1 font-mono text-[10px] font-bold text-white">
+                {worldActionCount}
+              </span>
+            )}
+          </button>
+
           {renderSyncPill()}
 
           {state.meta.mode === 'live' && (

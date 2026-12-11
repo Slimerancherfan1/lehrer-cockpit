@@ -14,9 +14,15 @@ import {
   PlayCircle,
   Printer,
   Sparkles,
+  Sprout,
   Target,
   X,
 } from 'lucide-react';
+import {
+  getDailyFaithImpulse,
+  computeWorldBonuses,
+} from '../../services/gamification/gamificationEngine';
+import { AvatarRenderer } from '../gamification/AvatarRenderer';
 import type {
   CockpitState,
   ExternalDriveUpdate,
@@ -60,6 +66,9 @@ export function CockpitView({
   onUseTodayDate,
   onDismissDriveUpdates,
   onShowToast,
+  onOpenWelt,
+  onClaimDailyBlessing,
+  onClaimQuest,
 }: {
   state: CockpitState;
   driveExternalUpdates: ExternalDriveUpdate[];
@@ -75,6 +84,9 @@ export function CockpitView({
   onUseTodayDate: () => void;
   onDismissDriveUpdates: () => void;
   onShowToast: (msg: string) => void;
+  onOpenWelt: (subTab?: 'world' | 'shop' | 'quests' | 'avatar' | 'faith') => void;
+  onClaimDailyBlessing: () => void;
+  onClaimQuest: (questId: string) => void;
 }) {
   const [showAllWeekLessons, setShowAllWeekLessons] = useState(false);
   const [expandedLessonIds, setExpandedLessonIds] = useState<Record<string, boolean>>({});
@@ -219,6 +231,22 @@ export function CockpitView({
   ].filter((d): d is NonNullable<typeof d> => Boolean(d?.webViewLink));
 
   const completedQuests = state.gamification.quests.filter((q) => q.completed).length;
+  const claimableQuests = state.gamification.quests.filter((q) => q.completed && !q.claimed).length;
+  const readyHarvests = state.gamification.buildings.filter((b) => b.readyToHarvest).length;
+  const dailyImpulse = getDailyFaithImpulse(state, activeDate);
+  const blessingClaimed = state.gamification.lastDailyBlessingDate === activeDate;
+  const worldBonuses = useMemo(
+    () => computeWorldBonuses(state.gamification.buildings),
+    [state.gamification.buildings]
+  );
+  const printBounty = Math.round(25 * (1 + worldBonuses.printBonusPct / 100));
+  const pendenzBounty = Math.round(20 * (1 + worldBonuses.pendenzBonusPct / 100));
+  const pinnedReward = state.gamification.realLifeRewards.find(
+    (r) => r.id === state.gamification.pinnedRewardId
+  );
+  const pinnedPct = pinnedReward
+    ? Math.min(100, Math.round((state.gamification.coins / Math.max(1, pinnedReward.coinCost)) * 100))
+    : 0;
 
   const toggleLessonExpanded = (id: string) => {
     setExpandedLessonIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -441,6 +469,87 @@ export function CockpitView({
         </div>
       </header>
 
+      {/* Kompakte Abenteuer- & Segens-Leiste (hält den Unterrichts-Überblick frei) */}
+      <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200/80 bg-gradient-to-r from-amber-50/90 via-white to-sky-50/80 px-4 py-3 shadow-xs dark:border-slate-700/80 dark:from-slate-900 dark:via-slate-900 dark:to-indigo-950/40">
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          <button
+            type="button"
+            onClick={() => onOpenWelt('avatar')}
+            className="shrink-0 transition hover:scale-105"
+            title="Avatar & Welt öffnen"
+          >
+            <AvatarRenderer avatar={state.gamification.avatar} size="sm" />
+          </button>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-ink dark:text-white">
+              <span>Lv. {state.gamification.level}</span>
+              <span className="font-mono text-amber-700 dark:text-amber-300">
+                🪙 {state.gamification.coins}
+              </span>
+              <span className="font-mono text-sky-700 dark:text-sky-300">
+                ✨ {state.gamification.stars}
+              </span>
+              {pinnedReward && (
+                <button
+                  type="button"
+                  onClick={() => onOpenWelt('shop')}
+                  className="hidden items-center gap-1 rounded-full bg-white/80 px-2 py-0.5 text-[11px] font-semibold text-stone-700 hover:bg-white sm:inline-flex dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <span>{pinnedReward.emoji}</span>
+                  <span className="max-w-[140px] truncate">{pinnedReward.title}</span>
+                  <span className="font-mono text-emerald-700 dark:text-emerald-300">
+                    ({pinnedPct}%)
+                  </span>
+                </button>
+              )}
+            </div>
+            <p className="mt-0.5 truncate text-[11px] text-stone-600 dark:text-slate-300">
+              🕊️ <strong>{dailyImpulse.reference}:</strong> «{dailyImpulse.text}»
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {!blessingClaimed && (
+            <button
+              type="button"
+              onClick={onClaimDailyBlessing}
+              className="inline-flex items-center gap-1 rounded-xl bg-sky-700 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-sky-800 active:scale-95"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+              Morgen-Segen (+20 🪙 · +1 ✨)
+            </button>
+          )}
+          {readyHarvests > 0 && (
+            <button
+              type="button"
+              onClick={() => onOpenWelt('world')}
+              className="inline-flex items-center gap-1 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-stone-950 transition hover:bg-amber-400"
+            >
+              <Sprout className="h-3.5 w-3.5" />
+              {readyHarvests}× Ernte bereit!
+            </button>
+          )}
+          {claimableQuests > 0 && (
+            <button
+              type="button"
+              onClick={() => onOpenWelt('quests')}
+              className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-emerald-700"
+            >
+              {claimableQuests} Quest-Loot!
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onOpenWelt('world')}
+            className="inline-flex items-center gap-1 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-bold text-ink transition hover:bg-stone-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+          >
+            <span>Welt &amp; Shop</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </section>
+
       {/* Hinweis auf externe Änderungen in Google Drive */}
       {driveExternalUpdates.length > 0 && (
         <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-emerald-300 bg-emerald-50/80 px-4 py-3 text-xs text-emerald-950 dark:border-emerald-800/70 dark:bg-emerald-950/35 dark:text-emerald-100">
@@ -638,6 +747,9 @@ export function CockpitView({
                             {formatSwissDateShort(task.dueDate)}
                           </span>
                           {task.subject && <SubjectBadge subject={task.subject} />}
+                          <span className="rounded bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
+                            +{pendenzBounty} 🪙
+                          </span>
                         </div>
                         <p className="text-xs font-semibold text-ink dark:text-slate-100">
                           {task.title}
@@ -745,6 +857,9 @@ export function CockpitView({
                         >
                           {schedule.urgencyNote}
                         </span>
+                        <span className="rounded bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
+                          +{printBounty} 🪙
+                        </span>
                       </div>
                       <p className="line-clamp-2 text-xs font-semibold text-ink dark:text-slate-100">
                         {job.title}
@@ -814,7 +929,7 @@ export function CockpitView({
           <span className="flex flex-wrap items-center gap-2 font-semibold text-ink dark:text-slate-200">
             <Target className="h-4 w-4 text-amber-600 dark:text-amber-400" />
             <span>
-              Fortschritt &amp; Quests · Level {state.gamification.level} ({state.gamification.xp} XP) ·{' '}
+              Fortschritt &amp; Quests · Level {state.gamification.level} ({state.gamification.xp} XP · 🪙 {state.gamification.coins}) ·{' '}
               {completedQuests}/{state.gamification.quests.length} Quests · {state.meta.currentQuarter}
             </span>
           </span>
@@ -828,7 +943,13 @@ export function CockpitView({
           </span>
         </button>
 
-        {showProgress && <ProgressWidget state={state} />}
+        {showProgress && (
+          <ProgressWidget
+            state={state}
+            onClaimQuest={onClaimQuest}
+            onOpenWeltQuests={() => onOpenWelt('quests')}
+          />
+        )}
       </section>
     </div>
   );

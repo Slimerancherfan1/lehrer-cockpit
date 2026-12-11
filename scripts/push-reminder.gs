@@ -105,12 +105,14 @@ function sendCockpitReminder() {
     return days >= 0 && days <= 14;
   });
 
+  var g = state.gamification || {};
   var lines = [
     '1) Druck-Batch: ' + openPrints.length + ' Auftrag/Aufträge offen' + (openPrints[0] ? ' (' + openPrints[0].title + ')' : ' (alles gedruckt)'),
     '2) Überfällige Pendenzen: ' + overdueTasks.length + (overdueTasks[0] ? ' — z. B. ' + overdueTasks[0].title : ' (keine überfälligen)'),
     '3) Offene Nachhol-Prüfungen: ' + openMakeups.length + (openMakeups[0] ? ' — ' + openMakeups[0] : ' (keine offenen)'),
     '4) Prüfungen in <= 14 Tagen: ' + upcomingExams.length + (upcomingExams[0] ? ' (' + upcomingExams[0].title + ')' : ''),
     '5) Direktlink ins Cockpit: ' + COCKPIT_CONFIG.COCKPIT_URL,
+    '6) Abenteuer-Stand: Lv. ' + (g.level || 0) + ' · ' + (g.coins || 0) + ' Coins · ' + (g.stars || 0) + ' Sterne'
   ];
 
   var subject = 'Cockpit-Push (KW ' + kw + '): ' + openPrints.length + ' Druck · ' + overdueTasks.length + ' überfällig · ' + openMakeups.length + ' Nachholen';

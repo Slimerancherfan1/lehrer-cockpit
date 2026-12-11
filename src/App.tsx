@@ -16,6 +16,8 @@ import { GradeCalculatorView } from './components/grades/GradeCalculatorView';
 import { PartnerHaHubView } from './components/hub/PartnerHaHubView';
 import { FridayCheckView } from './components/friday/FridayCheckView';
 import { SettingsView } from './components/settings/SettingsView';
+import { WeltHubView } from './components/gamification/WeltHubView';
+import { LootPopupOverlay } from './components/gamification/LootPopupOverlay';
 import { DebriefModal } from './components/debrief/DebriefModal';
 import { SubstitutionModal } from './components/cockpit/SubstitutionModal';
 import { ConflictModal } from './components/settings/ConflictModal';
@@ -37,6 +39,8 @@ export function App() {
     guideFocusTarget,
     selectedLiveLessonId,
     planungSubTab,
+    weltSubTab,
+    lootPopups,
   } = store;
 
   useEffect(() => {
@@ -84,6 +88,7 @@ export function App() {
           onToggleDark={store.toggleDarkMode}
           onToggleSound={store.toggleSound}
           onOpenSettings={() => store.setActiveTab('einstellungen')}
+          onOpenWelt={() => store.setActiveTab('welt')}
           onFlushQueue={store.flushOfflineQueue}
           onOpenConflict={() => {
             const first = state.sync.conflicts[0];
@@ -113,6 +118,12 @@ export function App() {
               onUseTodayDate={store.useTodayDate}
               onDismissDriveUpdates={store.dismissDriveExternalUpdates}
               onShowToast={store.showToast}
+              onOpenWelt={(sub) => {
+                if (sub) store.setWeltSubTab(sub);
+                store.setActiveTab('welt');
+              }}
+              onClaimDailyBlessing={store.claimDailyBlessingAction}
+              onClaimQuest={store.claimQuest}
             />
           )}
 
@@ -253,6 +264,43 @@ export function App() {
             />
           )}
 
+          {activeTab === 'welt' && (
+            <WeltHubView
+              state={state}
+              subTab={weltSubTab}
+              onSelectSubTab={store.setWeltSubTab}
+              onClaimQuest={store.claimQuest}
+              onClaimBossChest={store.claimBossChest}
+              onBuildStructure={store.buildStructure}
+              onUpgradeStructure={store.upgradeStructure}
+              onRemoveStructure={store.removeStructure}
+              onHarvestTile={store.harvestWorldTile}
+              onHarvestAll={store.harvestAllWorldTiles}
+              onBuyReward={store.buyReward}
+              onRedeemVoucher={store.redeemRewardVoucher}
+              onAddCustomReward={store.addCustomReward}
+              onDeleteCustomReward={store.deleteCustomReward}
+              onPinReward={store.pinRewardGoal}
+              onUpdateChfSettings={store.updateChfSettings}
+              onUpdateAvatar={store.updateAvatar}
+              onBuyCosmetic={store.buyAndEquipCosmetic}
+              onEquipCosmetic={store.equipCosmetic}
+              onBuyTheme={store.buyAndEquipTheme}
+              onEquipTheme={store.equipTheme}
+              onClaimDailyBlessing={store.claimDailyBlessingAction}
+              onAddGratitude={store.addGratitudeEntryAction}
+              onCompleteSelfcare={store.completeSelfcareQuestAction}
+              onAddCustomVerse={store.addCustomVerseAction}
+              onAddCustomQuest={store.addCustomQuestAction}
+              onCompleteCustomQuest={store.completeCustomQuestAction}
+              onDeleteCustomQuest={store.deleteCustomQuestAction}
+              onResetDailyQuests={store.resetDailyQuestsAction}
+              onResetWeeklyQuests={store.resetWeeklyQuestsAction}
+              onResetGamification={store.resetGamificationToZero}
+              onShowToast={store.showToast}
+            />
+          )}
+
           {activeTab === 'einstellungen' && (
             <SettingsView
               state={state}
@@ -274,6 +322,7 @@ export function App() {
               onToggleSound={store.toggleSound}
               onToggleDark={store.toggleDarkMode}
               onResetDemo={store.resetDemoData}
+              onResetGamification={store.resetGamificationToZero}
               onUpdateStudent={store.updateStudent}
               onAddStudent={store.addStudent}
               onDeleteStudent={store.deleteStudent}
@@ -302,6 +351,11 @@ export function App() {
           <Mic className="h-3.5 w-3.5 opacity-80" />
         </button>
       </div>
+
+      <LootPopupOverlay
+        popups={lootPopups}
+        onDismiss={store.dismissLootPopup}
+      />
 
       {/* Dezente Toast-Rückmeldung */}
       {toastMessage && (

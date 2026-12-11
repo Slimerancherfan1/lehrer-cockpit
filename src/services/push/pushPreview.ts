@@ -33,12 +33,20 @@ export function buildPushReminderPreview(state: CockpitState): PushReminderPrevi
 
   const subject = `Cockpit-Push (KW ${kw}): ${openPrints.length} Druck · ${overdueTasks.length} überfällig · ${openMakeups.length} Nachholen`;
 
+  const g = state.gamification;
+  const pinned = g?.realLifeRewards?.find((r) => r.id === g.pinnedRewardId);
+
   const lines = [
     `1) Druck-Batch: ${openPrints.length} Auftrag/Aufträge offen${openPrints[0] ? ` (${openPrints[0].title})` : ' (alles gedruckt)'}`,
     `2) Überfällige Pendenzen: ${overdueTasks.length}${overdueTasks[0] ? ` — z. B. ${overdueTasks[0].title}` : ' (keine überfälligen)'}`,
     `3) Offene Nachhol-Prüfungen: ${openMakeups.length}${openMakeups[0] ? ` — ${openMakeups[0]}` : ' (keine offenen)'}`,
     `4) Prüfungen in <= ${state.ruleSettings.examRadarDays} Tagen: ${upcomingExams.length}${upcomingExams[0] ? ` (${upcomingExams[0].title})` : ''}`,
     '5) Direktlink ins Cockpit: <COCKPIT_URL>',
+    ...(g
+      ? [
+          `6) Abenteuer-Stand: Lv. ${g.level} · ${g.coins} Coins · ${g.stars} Sterne${pinned ? ` (Ziel: ${pinned.title})` : ''}`,
+        ]
+      : []),
   ];
 
   return { subject, lines };

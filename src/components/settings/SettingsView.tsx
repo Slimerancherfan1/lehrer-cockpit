@@ -39,6 +39,7 @@ export function SettingsView({
   onToggleSound,
   onToggleDark,
   onResetDemo,
+  onResetGamification,
   onUpdateStudent,
   onAddStudent,
   onDeleteStudent,
@@ -69,6 +70,7 @@ export function SettingsView({
   onToggleSound: () => void;
   onToggleDark: () => void;
   onResetDemo: () => void;
+  onResetGamification?: () => void;
   onUpdateStudent: (
     studentId: string,
     patch: Partial<Pick<Student, 'initials' | 'halfClass' | 'seatNumber'>>
@@ -449,14 +451,26 @@ export function SettingsView({
             </label>
           </div>
 
-          <button
-            type="button"
-            onClick={onResetDemo}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Demo-Daten zurücksetzen
-          </button>
+          <div className="flex flex-wrap gap-2">
+            {onResetGamification && (
+              <button
+                type="button"
+                onClick={onResetGamification}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Welt &amp; Level auf Null (Lv. 0)
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onResetDemo}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Demo-Daten zurücksetzen
+            </button>
+          </div>
         </div>
       </section>
 

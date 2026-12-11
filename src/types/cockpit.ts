@@ -41,6 +41,7 @@ export type NavTabId =
   | 'noten'
   | 'hub'
   | 'freitagscheck'
+  | 'welt'
   | 'einstellungen';
 
 export interface CockpitMeta {
@@ -399,22 +400,179 @@ export interface UndoSnapshot {
   stateJson: string;
 }
 
+export type QuestCategory = 'print' | 'teaching' | 'faith' | 'custom';
+
+export type WorldThemeId =
+  | 'morgenwiese'
+  | 'goldener_herbst'
+  | 'sternen_kosmos'
+  | 'himmels_oase'
+  | 'nordlicht_gipfel';
+
+export type BuildingCategory = 'bauernhof' | 'glaube' | 'abgespaced';
+
+export type BuildingKindId =
+  | 'weizenfeld'
+  | 'apfelhain'
+  | 'bienenstock'
+  | 'schafweide'
+  | 'bauernhaus'
+  | 'windmuehle'
+  | 'gebetskapelle'
+  | 'olivenbaum'
+  | 'lagerfeuer'
+  | 'drucker_werkstatt'
+  | 'observatorium'
+  | 'kristall_gewaechshaus'
+  | 'leuchtturm'
+  | 'raumhafen'
+  | 'wasserfall'
+  | 'bibliothek';
+
+export interface WorldTileBuilding {
+  tileIndex: number;
+  kind: BuildingKindId;
+  level: 1 | 2 | 3;
+  builtAt: string;
+  growthProgress: number;
+  readyToHarvest: boolean;
+  totalHarvestedCoins: number;
+}
+
+export type RealLifeRewardCategory = 'glaube' | 'genuss' | 'freizeit' | 'wunsch';
+
+export interface RealLifeRewardItem {
+  id: string;
+  title: string;
+  description: string;
+  emoji: string;
+  category: RealLifeRewardCategory;
+  coinCost: number;
+  starCost?: number;
+  chfValue?: number;
+  durationMinutes?: number;
+  bonusStarsOnRedeem?: number;
+  isCustom?: boolean;
+}
+
+export interface RewardVoucher {
+  id: string;
+  rewardId: string;
+  title: string;
+  emoji: string;
+  category: RealLifeRewardCategory;
+  coinCost: number;
+  chfValue?: number;
+  durationMinutes?: number;
+  purchasedAt: string;
+  redeemedAt?: string;
+  reflectionNote?: string;
+}
+
+export interface AvatarConfig {
+  name: string;
+  skinTone: string;
+  hairStyle: 'short' | 'curly' | 'parted' | 'spiky' | 'long' | 'bun';
+  hairColor: string;
+  outfitStyle: 'hoodie' | 'shirt' | 'jacket' | 'cosmic';
+  outfitColor: string;
+  glasses: 'none' | 'classic' | 'sunglasses';
+  expression: 'smile' | 'focus' | 'joy';
+  hat: string;
+  aura: string;
+  companion: string;
+  titleId: string;
+}
+
+export interface WeeklyBossState {
+  weekNumber: number;
+  bossIndex: number;
+  name: string;
+  subtitle: string;
+  emoji: string;
+  maxHp: number;
+  currentHp: number;
+  defeated: boolean;
+  rewardClaimed: boolean;
+}
+
+export interface GratitudeEntry {
+  id: string;
+  date: string;
+  text: string;
+  kind: 'gratitude' | 'prayer' | 'milestone';
+}
+
+export interface RewardLogEntry {
+  id: string;
+  timestamp: string;
+  label: string;
+  coinsDelta: number;
+  starsDelta?: number;
+  xpDelta?: number;
+}
+
+export interface CustomVerseEntry {
+  id: string;
+  reference: string;
+  text: string;
+}
+
+export interface LootPopup {
+  id: string;
+  title: string;
+  coins?: number;
+  stars?: number;
+  xp?: number;
+  accent?: 'gold' | 'emerald' | 'sky' | 'violet';
+}
+
 export interface QuestItem {
   id: string;
   title: string;
-  kind: 'daily' | 'weekly';
+  description?: string;
+  kind: 'daily' | 'weekly' | 'custom';
+  category: QuestCategory;
   xpReward: number;
+  coinReward: number;
+  starReward?: number;
   current: number;
   target: number;
   completed: boolean;
+  claimed: boolean;
+  icon?: string;
 }
 
 export interface GamificationState {
+  gamificationVersion: number;
   xp: number;
   level: number;
+  coins: number;
+  totalCoinsEarned: number;
+  stars: number;
   streakWeeks: number;
+  dailyStreak: number;
+  lastActiveDate?: string;
+  lastDailyBlessingDate?: string;
+  comboCount: number;
+  lastActionTimestamp?: string;
   quests: QuestItem[];
   lastCelebratedKey?: string;
+  worldTheme: WorldThemeId;
+  unlockedThemes: WorldThemeId[];
+  buildings: WorldTileBuilding[];
+  totalHarvests: number;
+  avatar: AvatarConfig;
+  unlockedCosmetics: string[];
+  realLifeRewards: RealLifeRewardItem[];
+  vouchers: RewardVoucher[];
+  chfPer100Coins: number;
+  enableChfTracker: boolean;
+  weeklyBoss: WeeklyBossState;
+  gratitudeLog: GratitudeEntry[];
+  customVerses: CustomVerseEntry[];
+  rewardHistory: RewardLogEntry[];
+  pinnedRewardId?: string;
 }
 
 export interface OfflineQueueItem {
