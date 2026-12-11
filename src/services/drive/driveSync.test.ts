@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { createDemoState } from '../../data/demoState';
 import type { DriveFileRecord } from '../../types/cockpit';
-import { detectExternalDriveChanges } from './driveSync';
+import {
+  buildLessonFeinplanungDocText,
+  detectExternalDriveChanges,
+  extractGoogleDocId,
+} from './driveSync';
 
 describe('detectExternalDriveChanges', () => {
   it('ignoriert unveränderte oder minimal abweichende Zeitstempel (<= 2s)', () => {
@@ -62,5 +67,30 @@ describe('detectExternalDriveChanges', () => {
       name: '00_Planungsstand_SJ2026-27',
       modifiedTime: '2026-12-11T19:15:00.000Z',
     });
+  });
+});
+
+describe('Feinplanung Drive Helpers', () => {
+  it('extrahiert Google-Doc-IDs aus URLs und ignoriert Demo-Hashes', () => {
+    expect(extractGoogleDocId('#demo-feinplanung-deu')).toBeNull();
+    expect(
+      extractGoogleDocId('https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz123456/edit')
+    ).toBe('1AbCdEfGhIjKlMnOpQrStUvWxYz123456');
+    expect(extractGoogleDocId('1AbCdEfGhIjKlMnOpQrStUvWxYz123456')).toBe(
+      '1AbCdEfGhIjKlMnOpQrStUvWxYz123456'
+    );
+  });
+
+  it('erzeugt einen eindeutigen marker-basierten Feinplanungs-Block für Google Docs', () => {
+    const state = createDemoState();
+    const lesson = {
+      ...state.lessons[0],
+      feinplanungDetails: 'Eigenes Skript für Einstieg: erst Audio hören.',
+    };
+    const text = buildLessonFeinplanungDocText(lesson, state);
+
+    expect(text).toContain(`=== COCKPIT LIVE-FEINPLANUNG (${lesson.id}) ===`);
+    expect(text).toContain('Eigenes Skript für Einstieg: erst Audio hören.');
+    expect(text).toContain(`=== ENDE COCKPIT LIVE-FEINPLANUNG (${lesson.id}) ===`);
   });
 });

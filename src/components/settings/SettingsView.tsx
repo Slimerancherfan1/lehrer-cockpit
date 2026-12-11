@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BellRing,
@@ -13,7 +13,8 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { DRIVE_FOLDER_STRUCTURE } from '../../data/constants';
-import type { CockpitState } from '../../types/cockpit';
+import type { CockpitState, GuideFocusTarget, Student } from '../../types/cockpit';
+import { StudentRosterEditor } from './StudentRosterEditor';
 import { buildPushReminderPreview } from '../../services/push/pushPreview';
 import { formatSwissDate, getTodayIsoDate } from '../../utils/swissDate';
 import pushReminderRaw from '../../../scripts/push-reminder.gs?raw';
@@ -22,6 +23,8 @@ export function SettingsView({
   state,
   isSyncing,
   driveFolderLinks,
+  focusTarget,
+  onClearFocus,
   onSetDriveConfig,
   onConnectDrive,
   onRefreshFromDrive,
@@ -36,11 +39,17 @@ export function SettingsView({
   onToggleSound,
   onToggleDark,
   onResetDemo,
+  onUpdateStudent,
+  onAddStudent,
+  onDeleteStudent,
+  onBulkUpdateStudents,
   onShowToast,
 }: {
   state: CockpitState;
   isSyncing: boolean;
   driveFolderLinks: Record<string, string>;
+  focusTarget?: GuideFocusTarget | null;
+  onClearFocus?: () => void;
   onSetDriveConfig: (config: {
     mode?: 'demo' | 'live';
     rootFolderId?: string;
@@ -60,10 +69,25 @@ export function SettingsView({
   onToggleSound: () => void;
   onToggleDark: () => void;
   onResetDemo: () => void;
+  onUpdateStudent: (
+    studentId: string,
+    patch: Partial<Pick<Student, 'initials' | 'halfClass' | 'seatNumber'>>
+  ) => void;
+  onAddStudent: (initials: string, halfClass: 'HK_A' | 'HK_B') => void;
+  onDeleteStudent: (studentId: string) => void;
+  onBulkUpdateStudents: (names: string[]) => void;
   onShowToast: (msg: string) => void;
 }) {
   const [showScriptCode, setShowScriptCode] = useState(false);
   const pushPreview = useMemo(() => buildPushReminderPreview(state), [state]);
+
+  useEffect(() => {
+    if (focusTarget?.id === 'students-editor') {
+      const el = document.getElementById('students-editor');
+      el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      onClearFocus?.();
+    }
+  }, [focusTarget, onClearFocus]);
   const todayIso = getTodayIsoDate();
   const presets = [
     { label: 'Do, 26.11. (Abend vorher)', date: '2026-11-26' },
@@ -435,6 +459,15 @@ export function SettingsView({
           </button>
         </div>
       </section>
+
+      {/* Klassenliste & Pseudonyme */}
+      <StudentRosterEditor
+        students={state.students}
+        onUpdateStudent={onUpdateStudent}
+        onAddStudent={onAddStudent}
+        onDeleteStudent={onDeleteStudent}
+        onBulkUpdate={onBulkUpdateStudents}
+      />
 
       {/* Push-Erinnerungen (So & Do 18:00 · push-reminder.gs) */}
       <section className="paper-card space-y-4 rounded-xl p-4 sm:p-5">

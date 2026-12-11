@@ -6,6 +6,9 @@ import type {
   CockpitState,
   CustomAutomationRule,
   ExternalDriveUpdate,
+  GuideFocusTarget,
+  LessonReviewState,
+  LessonSlot,
   LessonStatus,
   NavTabId,
   OfflineQueueItem,
@@ -14,6 +17,8 @@ import type {
   PendingTask,
   PrintJob,
   RuleSettings,
+  SchoolWeek,
+  Student,
   SubjectId,
   SyncConflict,
   SyncStatusType,
@@ -49,11 +54,19 @@ import {
 import { discoverDriveWorkspace } from '../services/drive/driveDiscovery';
 import {
   detectExternalDriveChanges,
+  extractGoogleDocId,
   flushLiveSyncQueue,
   loadCockpitStateFromDrive,
+  readGoogleDocPlainText,
   resolveConflictWithCopy,
+  syncLessonFeinplanungToDrive,
   syncWochenblattToGoogleDoc,
 } from '../services/drive/driveSync';
+import {
+  buildStandardWeekLessons,
+  getDefaultLessonReview,
+} from '../services/planning/planningAudit';
+import type { NathinGuideAction } from '../services/guide/nathinGuide';
 import { syncGradesToSheet } from '../services/drive/sheetsSync';
 import {
   formatSwissLongDate,
@@ -76,6 +89,9 @@ interface UiSlice {
   wochenblattFolderId?: string;
   driveFolderLinks: Record<string, string>;
   driveExternalUpdates: ExternalDriveUpdate[];
+  guideFocusTarget: GuideFocusTarget | null;
+  selectedLiveLessonId: string | null;
+  planungSubTab: 'feinplanung' | 'grobplanung';
 }
 
 interface CockpitStore extends UiSlice {
@@ -87,6 +103,12 @@ interface CockpitStore extends UiSlice {
   setStudioWeekNumber: (weekNumber: number) => void;
   setActiveConflictId: (id: string | null) => void;
   showToast: (msg: string | null) => void;
+  setSelectedLiveLessonId: (id: string | null) => void;
+  setPlanungSubTab: (tab: 'feinplanung' | 'grobplanung') => void;
+  clearGuideFocus: () => void;
+  navigateWithGuide: (action: NathinGuideAction) => void;
+  openLessonInLiveMode: (lessonId: string, openEditor?: boolean) => void;
+  openStudentEditorInSettings: () => void;
 
   // Theme, Audio, Meta
   toggleDarkMode: () => void;
@@ -105,9 +127,59 @@ interface CockpitStore extends UiSlice {
   setBrowserOnline: (online: boolean) => void;
   resetDemoData: () => Promise<void>;
 
-  // Lektionen & Debrief
+  // Lektionen, Live-Feinplanung & Debrief
   setLessonStatus: (lessonId: string, status: LessonStatus) => void;
+  updateLessonFeinplanung: (
+    lessonId: string,
+    patch: Partial<
+      Pick<
+        LessonSlot,
+        | 'title'
+        | 'basisTask'
+        | 'gaTask'
+        | 'eaTask'
+        | 'materials'
+        | 'reservations'
+        | 'fourTakt'
+        | 'notes'
+        | 'carryOverNote'
+        | 'feinplanungDetails'
+        | 'feinplanungDocId'
+      >
+    >
+  ) => void;
+  syncLessonToDrive: (
+    lessonId: string,
+    options?: { createNewDocIfMissing?: boolean }
+  ) => Promise<void>;
+  importFeinplanungFromDriveDoc: (
+    lessonId: string,
+    docUrlOrId: string
+  ) => Promise<void>;
+  updateLessonReview: (
+    lessonId: string,
+    patch: {
+      reviewed?: boolean;
+      orgTodoNote?: string;
+      checklist?: Partial<LessonReviewState['checklist']>;
+    }
+  ) => void;
+  updateSchoolWeek: (
+    weekNumber: number,
+    patch: Partial<Pick<SchoolWeek, 'weekGoal' | 'haFocus' | 'specialNote'>>
+  ) => void;
+  generateMissingLessonsForWeek: (weekNumber: number) => void;
+  addUpcomingSchoolWeek: (week: SchoolWeek) => void;
   submitDebrief: (parsed: ParsedDebriefResult) => void;
+
+  // Schüler-Pseudonyme & Klassenliste
+  updateStudent: (
+    studentId: string,
+    patch: Partial<Pick<Student, 'initials' | 'halfClass' | 'seatNumber'>>
+  ) => void;
+  addStudent: (initials: string, halfClass: 'HK_A' | 'HK_B') => void;
+  deleteStudent: (studentId: string) => void;
+  bulkUpdateStudentPseudonyms: (names: string[]) => void;
 
   // Pendenzen
   togglePendingStatus: (taskId: string) => void;
@@ -396,6 +468,9 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
     browserOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
     driveFolderLinks: {},
     driveExternalUpdates: [],
+    guideFocusTarget: null,
+    selectedLiveLessonId: null,
+    planungSubTab: 'feinplanung',
 
     async hydrate() {
       const saved = await loadStateFromOfflineDb();
@@ -444,6 +519,60 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
 
     setActiveTab(tab) {
       set({ activeTab: tab });
+    },
+
+    setSelectedLiveLessonId(id) {
+      set({ selectedLiveLessonId: id });
+    },
+
+    setPlanungSubTab(tab) {
+      set({ planungSubTab: tab });
+    },
+
+    clearGuideFocus() {
+      set({ guideFocusTarget: null });
+    },
+
+    navigateWithGuide(action) {
+      const next: Partial<UiSlice> = {
+        activeTab: action.targetTab,
+        guideFocusTarget: action.focusTarget || null,
+      };
+      if (action.focusTarget?.type === 'conflict' && action.focusTarget.id) {
+        next.activeConflictId = action.focusTarget.id;
+      }
+      if (action.targetTab === 'planung') {
+        next.planungSubTab =
+          action.focusTarget?.type === 'grobplanung'
+            ? 'grobplanung'
+            : 'feinplanung';
+      }
+      if (action.targetTab === 'live' && action.focusTarget?.id) {
+        next.selectedLiveLessonId = action.focusTarget.id;
+      }
+      set(next);
+    },
+
+    openLessonInLiveMode(lessonId, openEditor = false) {
+      set({
+        selectedLiveLessonId: lessonId,
+        activeTab: 'live',
+        guideFocusTarget: {
+          type: 'lesson',
+          id: lessonId,
+          openEditor,
+        },
+      });
+    },
+
+    openStudentEditorInSettings() {
+      set({
+        activeTab: 'einstellungen',
+        guideFocusTarget: {
+          type: 'conflict',
+          id: 'students-editor',
+        },
+      });
     },
 
     setDebriefOpen(open) {
@@ -616,6 +745,435 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
           description: `Lektions-Status geändert (${lessonId} → ${status})`,
         }
       );
+    },
+
+    updateLessonFeinplanung(lessonId, patch) {
+      persistAndSet(
+        (prev) => ({
+          ...prev,
+          lessons: prev.lessons.map((l) =>
+            l.id === lessonId ? { ...l, ...patch } : l
+          ),
+        }),
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: lessonId,
+          description: `Feinplanung angepasst (${lessonId})`,
+        }
+      );
+      get().showToast('Feinplanung im Cockpit gespeichert.');
+    },
+
+    async syncLessonToDrive(lessonId, options) {
+      const { state, browserOnline, planungFolderId } = get();
+      const lesson = state.lessons.find((l) => l.id === lessonId);
+      if (!lesson) return;
+
+      if (state.meta.mode === 'demo') {
+        const nowIso = new Date().toISOString();
+        persistAndSet((prev) => ({
+          ...prev,
+          lessons: prev.lessons.map((l) =>
+            l.id === lessonId ? { ...l, feinplanungDriveSyncedAt: nowIso } : l
+          ),
+        }));
+        get().showToast(
+          `Demo-Sync gespeichert: Im Live-Modus wird «${lesson.title}» direkt in Google Drive & 00_Cockpit_State.json übernommen.`
+        );
+        return;
+      }
+
+      if (state.meta.simulateOffline || !browserOnline) {
+        persistAndSet((prev) => prev, {
+          actionType: 'sync_feinplanung_doc',
+          targetKey: lessonId,
+          description: `Feinplanung «${lesson.title}» mit Google Drive synchronisieren`,
+        });
+        get().showToast(
+          'Offline erkannt: Feinplanung lokal gesichert & in die Drive-Queue gelegt.'
+        );
+        return;
+      }
+
+      set({ isSyncing: true });
+      try {
+        let token = getValidGoogleToken();
+        if (!token) {
+          const res = await requestGoogleOAuthToken(state.meta.googleClientId);
+          token = res.accessToken;
+        }
+        const res = await syncLessonFeinplanungToDrive({
+          state,
+          lesson,
+          accessToken: token,
+          planungFolderId,
+          createNewDocIfMissing: options?.createNewDocIfMissing,
+        });
+        const nowIso = new Date().toISOString();
+
+        persistAndSet((prev) => {
+          const updatedLessons = prev.lessons.map((l) => {
+            if (l.id !== lessonId) return l;
+            let nextLinks = l.links;
+            if (res.docId && res.docUrl) {
+              const hasFein = l.links.some((lnk) => lnk.kind === 'feinplanung');
+              nextLinks = hasFein
+                ? l.links.map((lnk) =>
+                    lnk.kind === 'feinplanung'
+                      ? { ...lnk, url: res.docUrl!, driveFileId: res.docId }
+                      : lnk
+                  )
+                : [
+                    ...l.links,
+                    {
+                      id: `lnk-fein-${Date.now()}`,
+                      label: 'Feinplanung (Google Doc)',
+                      kind: 'feinplanung' as const,
+                      url: res.docUrl,
+                      driveFileId: res.docId,
+                    },
+                  ];
+            }
+            return {
+              ...l,
+              feinplanungDocId: res.docId || l.feinplanungDocId,
+              feinplanungDriveSyncedAt: nowIso,
+              links: nextLinks,
+            };
+          });
+
+          return {
+            ...prev,
+            lessons: updatedLessons,
+            sync: {
+              ...prev.sync,
+              lastSyncedAt: nowIso,
+              fileRegistry: res.updatedStateRecord
+                ? {
+                    ...prev.sync.fileRegistry,
+                    cockpit_state: res.updatedStateRecord,
+                  }
+                : prev.sync.fileRegistry,
+            },
+          };
+        });
+
+        set({ isSyncing: false });
+        get().showToast(
+          res.docUpdated
+            ? `Feinplanung «${lesson.title}» in Google Drive & Cockpit-State übernommen.`
+            : `Feinplanung «${lesson.title}» in 00_Cockpit_State.json auf Google Drive gesichert.`
+        );
+      } catch (err) {
+        set({ isSyncing: false });
+        get().showToast(
+          err instanceof Error
+            ? err.message
+            : 'Google Drive Feinplanungs-Sync fehlgeschlagen.'
+        );
+      }
+    },
+
+    async importFeinplanungFromDriveDoc(lessonId, docUrlOrId) {
+      const docId = extractGoogleDocId(docUrlOrId);
+      if (!docId) {
+        get().showToast('Bitte eine gültige Google-Docs-URL oder Dokument-ID angeben.');
+        return;
+      }
+      const { state } = get();
+      if (state.meta.mode === 'demo') {
+        persistAndSet((prev) => ({
+          ...prev,
+          lessons: prev.lessons.map((l) =>
+            l.id === lessonId ? { ...l, feinplanungDocId: docId } : l
+          ),
+        }));
+        get().showToast(
+          `Doc-ID (${docId}) verknüpft. Im Google-Drive-Live-Modus wird der Inhalt direkt aus Drive geladen.`
+        );
+        return;
+      }
+
+      set({ isSyncing: true });
+      try {
+        let token = getValidGoogleToken();
+        if (!token) {
+          const res = await requestGoogleOAuthToken(state.meta.googleClientId);
+          token = res.accessToken;
+        }
+        const text = await readGoogleDocPlainText(docId, token);
+        persistAndSet((prev) => ({
+          ...prev,
+          lessons: prev.lessons.map((l) =>
+            l.id === lessonId
+              ? {
+                  ...l,
+                  feinplanungDocId: docId,
+                  feinplanungDetails: text,
+                }
+              : l
+          ),
+        }));
+        set({ isSyncing: false });
+        get().showToast('Feinplanungs-Text aus Google Doc geladen.');
+      } catch (err) {
+        set({ isSyncing: false });
+        get().showToast(
+          err instanceof Error ? err.message : 'Google Doc konnte nicht gelesen werden.'
+        );
+      }
+    },
+
+    updateLessonReview(lessonId, patch) {
+      const sound = get().state.meta.soundEnabled;
+      const existing = get().state.lessons.find((l) => l.id === lessonId);
+      const wasReviewed = Boolean(existing?.review?.reviewed);
+      const willBeReviewed =
+        patch.reviewed !== undefined ? patch.reviewed : wasReviewed;
+
+      if (willBeReviewed && !wasReviewed) {
+        playSubtleCheckSound(sound, 'complete');
+      } else {
+        playSubtleCheckSound(sound, 'tick');
+      }
+
+      persistAndSet(
+        (prev) => {
+          let next: CockpitState = {
+            ...prev,
+            lessons: prev.lessons.map((l) => {
+              if (l.id !== lessonId) return l;
+              const currentRev = l.review || getDefaultLessonReview();
+              const nextRev: LessonReviewState = {
+                ...currentRev,
+                checklist: {
+                  ...currentRev.checklist,
+                  ...(patch.checklist || {}),
+                },
+                orgTodoNote:
+                  patch.orgTodoNote !== undefined
+                    ? patch.orgTodoNote
+                    : currentRev.orgTodoNote,
+                reviewed:
+                  patch.reviewed !== undefined
+                    ? patch.reviewed
+                    : currentRev.reviewed,
+                reviewedAt:
+                  patch.reviewed === true
+                    ? new Date().toISOString()
+                    : patch.reviewed === false
+                      ? undefined
+                      : currentRev.reviewedAt,
+              };
+              return { ...l, review: nextRev };
+            }),
+          };
+
+          if (willBeReviewed && !wasReviewed) {
+            next = awardXp(next, 15);
+          }
+          return next;
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: `${lessonId}-review`,
+          description: `Feinplanungs-Check aktualisiert (${lessonId})`,
+        }
+      );
+    },
+
+    updateSchoolWeek(weekNumber, patch) {
+      persistAndSet(
+        (prev) => ({
+          ...prev,
+          weeks: prev.weeks.map((w) =>
+            w.weekNumber === weekNumber ? { ...w, ...patch } : w
+          ),
+        }),
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: `week-${weekNumber}`,
+          description: `Grobplanung KW ${weekNumber} aktualisiert`,
+        }
+      );
+    },
+
+    generateMissingLessonsForWeek(weekNumber) {
+      let addedCount = 0;
+      persistAndSet(
+        (prev) => {
+          const week = prev.weeks.find((w) => w.weekNumber === weekNumber);
+          if (!week) return prev;
+          const templateLessons = buildStandardWeekLessons(week);
+          const existing = prev.lessons.filter((l) => l.weekNumber === weekNumber);
+          const missing = templateLessons.filter(
+            (cand) =>
+              !existing.some(
+                (ex) =>
+                  ex.weekday === cand.weekday &&
+                  ex.subject === cand.subject &&
+                  ex.halfClass === cand.halfClass
+              )
+          );
+          addedCount = missing.length;
+          if (missing.length === 0) return prev;
+          return {
+            ...prev,
+            lessons: [...prev.lessons, ...missing],
+          };
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: `gen-kw-${weekNumber}`,
+          description: `Fehlende Standard-Lektionen für KW ${weekNumber} ergänzt`,
+        }
+      );
+      get().showToast(
+        addedCount > 0
+          ? `${addedCount} fehlende Lektion(en) für KW ${weekNumber} angelegt.`
+          : `KW ${weekNumber} hat bereits alle 6 Standard-Slots.`
+      );
+    },
+
+    addUpcomingSchoolWeek(week) {
+      persistAndSet(
+        (prev) => {
+          if (prev.weeks.some((w) => w.weekNumber === week.weekNumber)) {
+            return prev;
+          }
+          return {
+            ...prev,
+            weeks: [...prev.weeks, week].sort(
+              (a, b) => a.weekNumber - b.weekNumber
+            ),
+          };
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: `add-week-${week.weekNumber}`,
+          description: `Schulwoche KW ${week.weekNumber} zur Grobplanung hinzugefügt`,
+        }
+      );
+      get().showToast(`KW ${week.weekNumber} zur Grobplanung hinzugefügt.`);
+    },
+
+    updateStudent(studentId, patch) {
+      persistAndSet(
+        (prev) => ({
+          ...prev,
+          students: prev.students.map((s) =>
+            s.id === studentId ? { ...s, ...patch } : s
+          ),
+        }),
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: `student-${studentId}`,
+          description: `Schüler-Pseudonym angepasst (${studentId})`,
+        }
+      );
+    },
+
+    addStudent(initials, halfClass) {
+      const trimmed = initials.trim();
+      if (!trimmed) return;
+      persistAndSet(
+        (prev) => {
+          const maxNum = prev.students.reduce((max, s) => {
+            const parsed = Number.parseInt(s.id.replace(/\D/g, ''), 10);
+            return Number.isNaN(parsed) ? max : Math.max(max, parsed);
+          }, 0);
+          const nextId = `S${String(maxNum + 1).padStart(2, '0')}`;
+          const nextStudent: Student = {
+            id: nextId,
+            initials: trimmed,
+            halfClass,
+            seatNumber: prev.students.length + 1,
+          };
+          const nextStudents = [...prev.students, nextStudent];
+          return {
+            ...prev,
+            students: nextStudents,
+            meta: {
+              ...prev.meta,
+              studentCount: nextStudents.length,
+            },
+          };
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: 'students-add',
+          description: `Neues Kind hinzugefügt (${trimmed})`,
+        }
+      );
+      get().showToast(`Pseudonym «${trimmed}» hinzugefügt.`);
+    },
+
+    deleteStudent(studentId) {
+      persistAndSet(
+        (prev) => {
+          const filtered = prev.students
+            .filter((s) => s.id !== studentId)
+            .map((s, idx) => ({ ...s, seatNumber: idx + 1 }));
+          return {
+            ...prev,
+            students: filtered,
+            meta: {
+              ...prev.meta,
+              studentCount: filtered.length,
+            },
+          };
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: `student-del-${studentId}`,
+          description: `Kind aus Klassenliste entfernt (${studentId})`,
+        }
+      );
+    },
+
+    bulkUpdateStudentPseudonyms(names) {
+      const cleaned = names.map((n) => n.trim()).filter(Boolean);
+      if (cleaned.length === 0) return;
+
+      persistAndSet(
+        (prev) => {
+          const nextStudents: Student[] = [];
+          const midpoint = Math.ceil(cleaned.length / 2);
+
+          for (let i = 0; i < cleaned.length; i += 1) {
+            const existing = prev.students[i];
+            if (existing) {
+              nextStudents.push({
+                ...existing,
+                initials: cleaned[i],
+                seatNumber: i + 1,
+              });
+            } else {
+              nextStudents.push({
+                id: `S${String(i + 1).padStart(2, '0')}`,
+                initials: cleaned[i],
+                halfClass: i < midpoint ? 'HK_A' : 'HK_B',
+                seatNumber: i + 1,
+              });
+            }
+          }
+
+          return {
+            ...prev,
+            students: nextStudents,
+            meta: {
+              ...prev.meta,
+              studentCount: nextStudents.length,
+            },
+          };
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: 'students-bulk',
+          description: `${cleaned.length} Schüler-Pseudonyme aktualisiert`,
+        }
+      );
+      get().showToast(`${cleaned.length} Schüler-Pseudonyme übernommen.`);
     },
 
     submitDebrief(parsed) {

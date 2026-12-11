@@ -5,6 +5,7 @@ import {
   FileText,
   GraduationCap,
   LayoutDashboard,
+  ListChecks,
   PlayCircle,
   Printer,
   Settings,
@@ -13,6 +14,7 @@ import {
   Users,
 } from 'lucide-react';
 import type { CockpitState, NavTabId } from '../../types/cockpit';
+import { auditGrobplanung } from '../../services/planning/planningAudit';
 import { isTaskOverdue } from '../../utils/swissDate';
 
 interface NavItem {
@@ -44,6 +46,7 @@ export function Sidebar({
     0
   );
   const openSabina = state.sabinaHandovers.filter((h) => !h.done).length;
+  const openFeinplanungen = auditGrobplanung(state).unreviewedUpcomingLessons.length;
 
   const dailyItems: NavItem[] = [
     {
@@ -56,6 +59,12 @@ export function Sidebar({
       id: 'live',
       label: 'Live-Modus',
       icon: PlayCircle,
+    },
+    {
+      id: 'planung',
+      label: 'Planungs-Check',
+      icon: ListChecks,
+      badge: openFeinplanungen > 0 ? openFeinplanungen : undefined,
     },
     {
       id: 'pendenzen',

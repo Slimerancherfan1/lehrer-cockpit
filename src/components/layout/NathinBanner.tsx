@@ -1,6 +1,11 @@
-import { EyeOff } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ArrowRight, CheckCircle2, EyeOff, SkipForward, Sparkles } from 'lucide-react';
 import type { CockpitState } from '../../types/cockpit';
-import { diffDays, getNextSchoolDay, isTaskOverdue } from '../../utils/swissDate';
+import {
+  buildNathinGuideQueue,
+  type NathinGuideAction,
+  type NathinGuidePriority,
+} from '../../services/guide/nathinGuide';
 
 export function NathinMascotSvg({ className = 'h-12 w-12' }: { className?: string }) {
   return (
@@ -45,72 +50,172 @@ export function NathinMascotSvg({ className = 'h-12 w-12' }: { className?: strin
 }
 
 export function buildNathinOneLineStatus(state: CockpitState): string {
-  const activeDate = state.meta.activeDemoDate;
-  const overdueCount = state.pendingTasks.filter((t) =>
-    isTaskOverdue(t.dueDate, activeDate, t.status)
-  ).length;
-  const openMakeups = state.exams.reduce(
-    (sum, ex) => sum + ex.absences.filter((a) => a.status !== 'completed').length,
-    0
-  );
-  const openPrints = state.printJobs.filter((j) => !j.done).length;
-  const upcomingExams = state.exams.filter((ex) => {
-    const d = diffDays(activeDate, ex.date);
-    return d >= 0 && d <= 14;
-  }).length;
-  const nextDay = getNextSchoolDay(activeDate);
-  const nextLessonsCount = state.lessons.filter((l) => l.date === nextDay.date).length;
-
-  if (state.sync.conflicts.length > 0) {
-    return `Achtung: ${state.sync.conflicts.length} Dokument-Konflikt(e) mit Google Drive erkannt – bitte zuerst prüfen.`;
+  const queue = buildNathinGuideQueue(state);
+  if (queue.length > 0) {
+    return queue[0].message;
   }
-  if (overdueCount > 0 || openMakeups > 0) {
-    return `${overdueCount} überfällige Pendenz(en) und ${openMakeups} offene Nachhol-Prüfung(en) warten ganz oben auf dich.`;
-  }
-  if (openPrints > 0) {
-    return `Für ${nextDay.weekday} stehen ${nextLessonsCount} Lektionen und noch ${openPrints} Druckauftrag/Druckaufträge im Batch bereit.`;
-  }
-  if (upcomingExams > 0) {
-    return `Alle Druckaufträge sind erledigt – ${upcomingExams} Prüfung(en) liegen im 14-Tage-Vorlauf.`;
-  }
-  return `Alles im grünen Bereich: ${nextLessonsCount} Lektionen für ${nextDay.weekday} sind sauber vorbereitet.`;
+  return 'Alles abgearbeitet! Dein Unterricht und alle Pendenzen sind sauber im grünen Bereich.';
 }
+
+const PRIORITY_STYLES: Record<
+  NathinGuidePriority,
+  {
+    card: string;
+    badge: string;
+    cta: string;
+  }
+> = {
+  critical: {
+    card: 'border-red-300 bg-red-50/85 hover:bg-red-50 dark:border-red-800/80 dark:bg-red-950/35 dark:hover:bg-red-950/50',
+    badge: 'bg-red-600 text-white',
+    cta: 'bg-red-700 text-white hover:bg-red-800',
+  },
+  high: {
+    card: 'border-amber-300 bg-amber-50/85 hover:bg-amber-50 dark:border-amber-800/80 dark:bg-amber-950/35 dark:hover:bg-amber-950/50',
+    badge: 'bg-amber-600 text-white',
+    cta: 'bg-stone-900 text-white hover:bg-stone-800 dark:bg-amber-500 dark:text-stone-950',
+  },
+  medium: {
+    card: 'border-sky-300 bg-sky-50/80 hover:bg-sky-50 dark:border-sky-800/80 dark:bg-sky-950/35 dark:hover:bg-sky-950/50',
+    badge: 'bg-sky-700 text-white',
+    cta: 'bg-sky-700 text-white hover:bg-sky-800',
+  },
+  low: {
+    card: 'border-stone-200 bg-white hover:bg-stone-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800',
+    badge: 'bg-stone-700 text-white',
+    cta: 'bg-stone-900 text-white hover:bg-stone-800 dark:bg-amber-500 dark:text-stone-950',
+  },
+};
 
 export function NathinBanner({
   state,
   onHide,
+  onSelectGuideAction,
 }: {
   state: CockpitState;
   onHide: () => void;
+  onSelectGuideAction: (action: NathinGuideAction) => void;
 }) {
+  const queue = useMemo(() => buildNathinGuideQueue(state), [state]);
+  const [stepOffset, setStepOffset] = useState(0);
+
+  useEffect(() => {
+    if (stepOffset >= queue.length) {
+      setStepOffset(0);
+    }
+  }, [queue.length, stepOffset]);
+
   if (!state.meta.showNathin) return null;
 
-  const sentence = buildNathinOneLineStatus(state);
+  if (queue.length === 0) {
+    return (
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-emerald-300 bg-emerald-50/85 px-4 py-3 dark:border-emerald-800/70 dark:bg-emerald-950/30">
+        <div className="flex items-center gap-3.5">
+          <div className="shrink-0 rounded-lg bg-white/90 p-1 shadow-xs dark:bg-slate-800">
+            <NathinMascotSvg className="h-10 w-10" />
+          </div>
+          <div>
+            <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Nathin · Cockpit-Guide · Alles erledigt
+            </p>
+            <p className="text-sm font-semibold text-emerald-950 dark:text-emerald-100">
+              Alles abgearbeitet! Alle Pendenzen, Prüfungs-Checks und Feinplanungen stehen auf grün.
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onHide}
+          title="Nathin ausblenden (unter Einstellungen wieder einblendbar)"
+          className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-emerald-800 transition hover:bg-emerald-100 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
+        >
+          <EyeOff className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">Ausblenden</span>
+        </button>
+      </div>
+    );
+  }
+
+  const safeIndex = stepOffset < queue.length ? stepOffset : 0;
+  const current = queue[safeIndex];
+  const style = PRIORITY_STYLES[current.priority];
+
+  const handleOpenCurrent = () => {
+    onSelectGuideAction(current);
+  };
 
   return (
-    <div className="paper-card mb-5 flex items-center justify-between gap-4 rounded-xl px-4 py-3">
-      <div className="flex items-center gap-3.5">
-        <div className="shrink-0 rounded-lg bg-stone-100 p-1 dark:bg-slate-800">
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={handleOpenCurrent}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          handleOpenCurrent();
+        }
+      }}
+      className={`mb-5 flex cursor-pointer flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 shadow-xs transition active:scale-[0.995] ${style.card}`}
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-3.5">
+        <div className="shrink-0 rounded-lg bg-white/90 p-1 shadow-xs dark:bg-slate-800">
           <NathinMascotSvg className="h-10 w-10" />
         </div>
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-slate-400">
-            Nathin · Cockpit-Check
-          </p>
-          <p className="text-sm font-medium text-ink dark:text-slate-100">
-            {sentence}
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-stone-600 dark:text-slate-300">
+              <Sparkles className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+              Nathin · Cockpit-Guide
+            </span>
+            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${style.badge}`}>
+              {current.badgeLabel}
+            </span>
+            <span className="font-mono text-[11px] font-semibold text-stone-500 dark:text-slate-400">
+              Punkt {safeIndex + 1} von {queue.length}
+            </span>
+          </div>
+          <p className="mt-0.5 text-sm font-semibold text-ink dark:text-slate-100">
+            {current.message}
           </p>
         </div>
       </div>
-      <button
-        type="button"
-        onClick={onHide}
-        title="Nathin ausblenden (unter Einstellungen wieder einblendbar)"
-        className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-stone-500 transition hover:bg-stone-100 hover:text-stone-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-      >
-        <EyeOff className="h-3.5 w-3.5" />
-        <span className="hidden sm:inline">Ausblenden</span>
-      </button>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${style.cta}`}
+        >
+          <span>{current.ctaLabel}</span>
+          <ArrowRight className="h-3.5 w-3.5" />
+        </span>
+
+        {queue.length > 1 && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setStepOffset((prev) => (prev + 1) % queue.length);
+            }}
+            title="Zum nächsten offenen Punkt springen"
+            className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white/90 px-2.5 py-1.5 text-xs font-semibold text-stone-700 transition hover:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+          >
+            <SkipForward className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Nächster</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onHide();
+          }}
+          title="Nathin ausblenden (unter Einstellungen wieder einblendbar)"
+          className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1.5 text-xs text-stone-500 transition hover:bg-black/5 hover:text-stone-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-200"
+        >
+          <EyeOff className="h-3.5 w-3.5" />
+        </button>
+      </div>
     </div>
   );
 }

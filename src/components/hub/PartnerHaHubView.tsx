@@ -6,6 +6,7 @@ import {
   MessageSquare,
   Plus,
   Trash2,
+  UserCog,
   Users,
 } from 'lucide-react';
 import {
@@ -23,6 +24,7 @@ export function PartnerHaHubView({
   onDeleteHandover,
   onUpdateParentTalk,
   onOpenSubstitution,
+  onOpenStudentEditor,
   onShowToast,
 }: {
   state: CockpitState;
@@ -34,6 +36,7 @@ export function PartnerHaHubView({
     patch: { status?: ParentTalkStatus; sentences?: string }
   ) => void;
   onOpenSubstitution: () => void;
+  onOpenStudentEditor: () => void;
   onShowToast: (msg: string) => void;
 }) {
   const [newHandoverTitle, setNewHandoverTitle] = useState('');
@@ -89,17 +92,27 @@ export function PartnerHaHubView({
             Stellenpartnerin- & Eltern-Hub + 4-Säulen-HA
           </h1>
           <p className="text-xs text-stone-500 dark:text-slate-400">
-            Übergaben an Sabina Bajic (Mi/Do), 3-Sätze-Elterngespräche ({doneTalks} / 21 SuS), Kommunikationsvorlagen & Bieler Ferienplan.
+            Übergaben an Sabina Bajic (Mi/Do), 3-Sätze-Elterngespräche ({doneTalks} / {state.students.length} SuS), Kommunikationsvorlagen & Bieler Ferienplan.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenSubstitution}
-          className="rounded-lg border border-red-300 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-800 hover:bg-red-100 dark:border-red-800 dark:bg-red-950/50 dark:text-red-200"
-        >
-          Stellvertretungs-Briefing generieren
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={onOpenStudentEditor}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs font-semibold text-ink hover:bg-stone-100 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+          >
+            <UserCog className="h-3.5 w-3.5" />
+            Pseudonyme anpassen
+          </button>
+          <button
+            type="button"
+            onClick={onOpenSubstitution}
+            className="rounded-lg border border-red-300 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-800 hover:bg-red-100 dark:border-red-800 dark:bg-red-950/50 dark:text-red-200"
+          >
+            Stellvertretungs-Briefing generieren
+          </button>
+        </div>
       </div>
 
       {/* Zeile 1: Übergaben an Sabina & Kommunikationsvorlagen */}
@@ -242,7 +255,7 @@ export function PartnerHaHubView({
           <div className="flex items-center gap-3">
             <div className="w-36">
               <div className="mb-1 text-right font-mono text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                {doneTalks} / 21 ({talkPct}%)
+                {doneTalks} / {state.students.length} ({talkPct}%)
               </div>
               <div className="h-2 w-full overflow-hidden rounded-full bg-stone-200 dark:bg-slate-800">
                 <div

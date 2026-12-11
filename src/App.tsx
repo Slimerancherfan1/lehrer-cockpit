@@ -7,6 +7,7 @@ import { TopBar } from './components/layout/TopBar';
 import { NathinBanner } from './components/layout/NathinBanner';
 import { CockpitView } from './components/cockpit/CockpitView';
 import { LiveModeView } from './components/live/LiveModeView';
+import { PlanungsCheckView } from './components/planning/PlanungsCheckView';
 import { PendenzenView } from './components/pendenzen/PendenzenView';
 import { PrintBatchView } from './components/print/PrintBatchView';
 import { StudioView } from './components/studio/StudioView';
@@ -33,6 +34,9 @@ export function App() {
     isSyncing,
     driveFolderLinks,
     driveExternalUpdates,
+    guideFocusTarget,
+    selectedLiveLessonId,
+    planungSubTab,
   } = store;
 
   useEffect(() => {
@@ -91,7 +95,11 @@ export function App() {
 
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-5 pb-28 sm:px-6 lg:pb-16">
           <div className="no-print">
-            <NathinBanner state={state} onHide={store.toggleNathin} />
+            <NathinBanner
+              state={state}
+              onHide={store.toggleNathin}
+              onSelectGuideAction={store.navigateWithGuide}
+            />
           </div>
 
           {activeTab === 'cockpit' && (
@@ -101,6 +109,11 @@ export function App() {
               driveExternalUpdates={driveExternalUpdates}
               onNavigate={store.setActiveTab}
               onSetLessonStatus={store.setLessonStatus}
+              onOpenInLiveMode={(id) => store.openLessonInLiveMode(id, false)}
+              onOpenPlanningCheck={(sub) => {
+                store.setPlanungSubTab(sub);
+                store.setActiveTab('planung');
+              }}
               onApproveProposal={store.approveProposal}
               onDismissProposal={store.dismissProposal}
               onTriggerWeekClose={store.triggerWeekClose}
@@ -113,12 +126,49 @@ export function App() {
           )}
 
           {activeTab === 'live' && (
-            <LiveModeView state={state} onShowToast={store.showToast} />
+            <LiveModeView
+              state={state}
+              isSyncing={isSyncing}
+              selectedLessonId={selectedLiveLessonId}
+              focusTarget={guideFocusTarget}
+              onSelectLessonId={store.setSelectedLiveLessonId}
+              onSetLessonStatus={store.setLessonStatus}
+              onUpdateLessonFeinplanung={store.updateLessonFeinplanung}
+              onSyncLessonToDrive={store.syncLessonToDrive}
+              onImportFromDriveDoc={store.importFeinplanungFromDriveDoc}
+              onToggleLessonReviewed={(lessonId, reviewed) =>
+                store.updateLessonReview(lessonId, { reviewed })
+              }
+              onAddPendingTask={store.addPendingTask}
+              onShowToast={store.showToast}
+            />
+          )}
+
+          {activeTab === 'planung' && (
+            <PlanungsCheckView
+              state={state}
+              activeSubTab={planungSubTab}
+              focusTarget={guideFocusTarget}
+              onChangeSubTab={store.setPlanungSubTab}
+              onUpdateLessonReview={store.updateLessonReview}
+              onOpenInLiveMode={store.openLessonInLiveMode}
+              onAddPendingTask={store.addPendingTask}
+              onAddPrintJob={store.addPrintJob}
+              onUpdateSchoolWeek={store.updateSchoolWeek}
+              onGenerateMissingLessons={store.generateMissingLessonsForWeek}
+              onAddUpcomingWeek={store.addUpcomingSchoolWeek}
+              onNavigate={store.setActiveTab}
+              onShowToast={store.showToast}
+            />
           )}
 
           {activeTab === 'pendenzen' && (
             <PendenzenView
               state={state}
+              focusedTaskId={
+                guideFocusTarget?.type === 'task' ? guideFocusTarget.id : null
+              }
+              onClearFocus={store.clearGuideFocus}
               onToggleStatus={store.togglePendingStatus}
               onAddTask={store.addPendingTask}
               onDeleteTask={store.deletePendingTask}
@@ -193,6 +243,7 @@ export function App() {
               onDeleteHandover={store.deleteSabinaHandover}
               onUpdateParentTalk={store.updateParentTalk}
               onOpenSubstitution={() => store.setSubstitutionOpen(true)}
+              onOpenStudentEditor={store.openStudentEditorInSettings}
               onShowToast={store.showToast}
             />
           )}
@@ -202,6 +253,7 @@ export function App() {
               state={state}
               onSetMark={store.setWeeklyCheckMark}
               onMarkAllOk={store.markAllRemainingOk}
+              onOpenStudentEditor={store.openStudentEditorInSettings}
             />
           )}
 
@@ -210,6 +262,8 @@ export function App() {
               state={state}
               isSyncing={isSyncing}
               driveFolderLinks={driveFolderLinks}
+              focusTarget={guideFocusTarget}
+              onClearFocus={store.clearGuideFocus}
               onSetDriveConfig={store.setDriveConfig}
               onConnectDrive={store.connectAndDiscoverDrive}
               onRefreshFromDrive={store.refreshFromDrive}
@@ -224,6 +278,10 @@ export function App() {
               onToggleSound={store.toggleSound}
               onToggleDark={store.toggleDarkMode}
               onResetDemo={store.resetDemoData}
+              onUpdateStudent={store.updateStudent}
+              onAddStudent={store.addStudent}
+              onDeleteStudent={store.deleteStudent}
+              onBulkUpdateStudents={store.bulkUpdateStudentPseudonyms}
               onShowToast={store.showToast}
             />
           )}

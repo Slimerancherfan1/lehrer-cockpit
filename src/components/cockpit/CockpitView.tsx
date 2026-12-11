@@ -6,6 +6,7 @@ import {
   Calendar,
   Check,
   ExternalLink,
+  ListChecks,
   RefreshCw,
   Sparkles,
   X,
@@ -29,6 +30,7 @@ import {
 } from '../../utils/swissDate';
 import { getGeminiDebriefUrl } from '../../services/debrief/geminiBridge';
 import { evaluateExamStoffGarantie } from '../../services/automations/automationEngine';
+import { auditGrobplanung } from '../../services/planning/planningAudit';
 import { LessonCard } from './LessonCard';
 import { ProgressWidget } from './ProgressWidget';
 
@@ -38,6 +40,8 @@ export function CockpitView({
   driveExternalUpdates,
   onNavigate,
   onSetLessonStatus,
+  onOpenInLiveMode,
+  onOpenPlanningCheck,
   onApproveProposal,
   onDismissProposal,
   onTriggerWeekClose,
@@ -52,6 +56,8 @@ export function CockpitView({
   driveExternalUpdates: ExternalDriveUpdate[];
   onNavigate: (tab: NavTabId) => void;
   onSetLessonStatus: (lessonId: string, status: LessonStatus) => void;
+  onOpenInLiveMode: (lessonId: string) => void;
+  onOpenPlanningCheck: (subTab: 'feinplanung' | 'grobplanung') => void;
   onApproveProposal: (proposalId: string) => void;
   onDismissProposal: (proposalId: string) => void;
   onTriggerWeekClose: () => void;
@@ -118,6 +124,10 @@ export function CockpitView({
     .filter((item) => !item.guarantee.ok);
 
   const openPrintCount = state.printJobs.filter((j) => !j.done).length;
+  const planAudit = auditGrobplanung(state);
+  const grobWarnCount = planAudit.issues.filter(
+    (i) => i.severity === 'error' || i.severity === 'warning'
+  ).length;
 
   const linkedPlanningDocs = [
     state.sync.fileRegistry.planungsstand,
@@ -335,6 +345,37 @@ export function CockpitView({
           </button>
         </div>
 
+        {/* Planungs-Check Schnellleiste (Feinplanungen durchdenken & Grobplanung prüfen) */}
+        <div className="paper-card flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3">
+          <div className="flex items-center gap-2.5">
+            <ListChecks className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <div className="text-xs">
+              <span className="font-bold text-ink dark:text-white">
+                Planungs-Check:
+              </span>{' '}
+              <span className="text-stone-600 dark:text-slate-300">
+                {planAudit.reviewedUpcomingLessons}/{planAudit.totalUpcomingLessons} Feinplanungen durchdacht · {grobWarnCount} Grobplanungs-Hinweis(e)
+              </span>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => onOpenPlanningCheck('feinplanung')}
+              className="rounded-lg border border-stone-200 bg-paper px-2.5 py-1 text-xs font-semibold text-ink hover:bg-stone-200/70 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+            >
+              Feinplanungen abfragen ({planAudit.unreviewedUpcomingLessons.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenPlanningCheck('grobplanung')}
+              className="rounded-lg border border-stone-200 bg-paper px-2.5 py-1 text-xs font-semibold text-ink hover:bg-stone-200/70 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+            >
+              Grobplanung prüfen ({grobWarnCount})
+            </button>
+          </div>
+        </div>
+
         {/* Bereitstehende 1-Klick-Automations-Vorschläge */}
         {state.proposals.length > 0 && (
           <div className="space-y-2">
@@ -468,6 +509,7 @@ export function CockpitView({
                 key={lesson.id}
                 lesson={lesson}
                 onSetStatus={onSetLessonStatus}
+                onOpenInLiveMode={onOpenInLiveMode}
                 onOpenResourceHint={(label) =>
                   onShowToast(
                     state.meta.mode === 'demo'
@@ -500,6 +542,7 @@ export function CockpitView({
                     key={lesson.id}
                     lesson={lesson}
                     onSetStatus={onSetLessonStatus}
+                    onOpenInLiveMode={onOpenInLiveMode}
                     onOpenResourceHint={(label) =>
                       onShowToast(`Demo-Link «${label}» bereit für Live-Modus.`)
                     }

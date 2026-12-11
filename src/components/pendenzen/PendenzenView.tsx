@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { AlertCircle, Plus, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { AlertCircle, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { PENDING_CATEGORIES, SUBJECT_LIST } from '../../data/constants';
 import type { CockpitState, PendingCategory, SubjectId } from '../../types/cockpit';
 import { formatSwissDate, isTaskOverdue } from '../../utils/swissDate';
@@ -7,11 +7,15 @@ import { StatusPill, SubjectBadge } from '../common/SubjectBadge';
 
 export function PendenzenView({
   state,
+  focusedTaskId,
+  onClearFocus,
   onToggleStatus,
   onAddTask,
   onDeleteTask,
 }: {
   state: CockpitState;
+  focusedTaskId?: string | null;
+  onClearFocus?: () => void;
   onToggleStatus: (taskId: string) => void;
   onAddTask: (task: {
     title: string;
@@ -29,6 +33,16 @@ export function PendenzenView({
   const [newCategory, setNewCategory] = useState<PendingCategory>('drucken');
   const [newDueDate, setNewDueDate] = useState(state.meta.activeDemoDate);
   const [newSubject, setNewSubject] = useState<SubjectId | ''>('');
+
+  useEffect(() => {
+    if (!focusedTaskId) return;
+    setCategoryFilter('ALL');
+    const timer = window.setTimeout(() => {
+      const el = document.querySelector(`[data-task-id="${focusedTaskId}"]`);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [focusedTaskId]);
 
   const activeDate = state.meta.activeDemoDate;
 
@@ -119,13 +133,26 @@ export function PendenzenView({
             Überfällig / Nachfassen ({overdueTasks.length})
           </h2>
           <div className="space-y-2">
-            {overdueTasks.map((task) => (
+            {overdueTasks.map((task) => {
+              const isFocused = focusedTaskId === task.id;
+              return (
               <div
                 key={task.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-white p-3 dark:border-red-900/60 dark:bg-slate-900"
+                data-task-id={task.id}
+                className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-white p-3 dark:bg-slate-900 ${
+                  isFocused
+                    ? 'border-red-600 ring-2 ring-red-500/40 dark:border-amber-400 dark:ring-amber-400/30'
+                    : 'border-red-200 dark:border-red-900/60'
+                }`}
               >
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
+                    {isFocused && (
+                      <span className="inline-flex items-center gap-1 rounded bg-red-600 px-2 py-0.5 text-[11px] font-bold text-white">
+                        <Sparkles className="h-3 w-3" />
+                        Von Nathin markiert
+                      </span>
+                    )}
                     <span className="rounded bg-red-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-red-800 dark:bg-red-950 dark:text-red-300">
                       Fällig: {formatSwissDate(task.dueDate)}
                     </span>
@@ -147,7 +174,10 @@ export function PendenzenView({
                   <StatusPill
                     status={task.status}
                     size="md"
-                    onClick={() => onToggleStatus(task.id)}
+                    onClick={() => {
+                      onToggleStatus(task.id);
+                      if (isFocused) onClearFocus?.();
+                    }}
                   />
                   <button
                     type="button"
@@ -159,7 +189,8 @@ export function PendenzenView({
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}

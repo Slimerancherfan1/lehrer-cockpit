@@ -33,6 +33,7 @@ export type SyncStatusType =
 export type NavTabId =
   | 'cockpit'
   | 'live'
+  | 'planung'
   | 'pendenzen'
   | 'druckbatch'
   | 'studio'
@@ -87,6 +88,34 @@ export interface FourTaktPlan {
   blitzAbschluss: string;
 }
 
+export interface LessonReviewChecklist {
+  contentChecked: boolean;
+  materialsChecked: boolean;
+  differentiationChecked: boolean;
+}
+
+export interface LessonReviewState {
+  reviewed: boolean;
+  reviewedAt?: string;
+  checklist: LessonReviewChecklist;
+  orgTodoNote?: string;
+}
+
+export interface GuideFocusTarget {
+  type:
+    | 'task'
+    | 'lesson'
+    | 'exam'
+    | 'print'
+    | 'conflict'
+    | 'grobplanung'
+    | 'feinplanung_review'
+    | 'proposal'
+    | 'handover';
+  id?: string;
+  openEditor?: boolean;
+}
+
 export interface LessonSlot {
   id: string;
   weekNumber: number;
@@ -110,6 +139,10 @@ export interface LessonSlot {
   hkASyncedToHkB?: boolean;
   isCancelled?: boolean;
   cancelReason?: string;
+  feinplanungDetails?: string;
+  feinplanungDocId?: string;
+  feinplanungDriveSyncedAt?: string;
+  review?: LessonReviewState;
 }
 
 export interface SchoolWeek {
@@ -388,6 +421,7 @@ export interface OfflineQueueItem {
   actionType:
     | 'save_cockpit_state'
     | 'sync_google_doc'
+    | 'sync_feinplanung_doc'
     | 'sync_sheet_observations'
     | 'sync_sheet_friday_check'
     | 'sync_sheet_grades';

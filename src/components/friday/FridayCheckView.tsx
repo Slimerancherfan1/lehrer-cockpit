@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CheckCheck, Info } from 'lucide-react';
+import { CheckCheck, Info, UserCog } from 'lucide-react';
 import type { CockpitState, WeeklyCheckMark } from '../../types/cockpit';
 
 const MARKS: Array<{
@@ -33,6 +33,7 @@ export function FridayCheckView({
   state,
   onSetMark,
   onMarkAllOk,
+  onOpenStudentEditor,
 }: {
   state: CockpitState;
   onSetMark: (
@@ -41,6 +42,7 @@ export function FridayCheckView({
     mark: WeeklyCheckMark
   ) => void;
   onMarkAllOk: (weekNumber: number) => void;
+  onOpenStudentEditor: () => void;
 }) {
   const [filterHc, setFilterHc] = useState<'ALL' | 'HK_A' | 'HK_B'>('ALL');
   const weekNum = state.meta.currentWeekNumber;
@@ -65,17 +67,27 @@ export function FridayCheckView({
             Freitags-Abhak-Modus (ab 11:00 Uhr · KW {weekNum})
           </h1>
           <p className="text-xs text-stone-500 dark:text-slate-400">
-            Schnelle Wochenblatt- & Hausaufgaben-Kontrolle für alle 21 SuS (anonymisierte Initialen). Synchronisiert mit Tab «HA_und_Wochenblatt_Check».
+            Schnelle Wochenblatt- & Hausaufgaben-Kontrolle für alle {state.students.length} SuS (Pseudonyme). Synchronisiert mit Tab «HA_und_Wochenblatt_Check».
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => onMarkAllOk(weekNum)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-800 active:scale-95"
-        >
-          <CheckCheck className="h-4 w-4" />
-          Alle offenen auf «OK» setzen
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={onOpenStudentEditor}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs font-semibold text-ink hover:bg-stone-100 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+          >
+            <UserCog className="h-3.5 w-3.5" />
+            Pseudonyme anpassen
+          </button>
+          <button
+            type="button"
+            onClick={() => onMarkAllOk(weekNum)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-800 active:scale-95"
+          >
+            <CheckCheck className="h-4 w-4" />
+            Alle offenen auf «OK» setzen
+          </button>
+        </div>
       </div>
 
       {/* Zähler-Leiste */}
@@ -117,9 +129,15 @@ export function FridayCheckView({
         <div className="flex gap-1.5">
           {(
             [
-              { id: 'ALL', label: 'Alle (21 SuS)' },
-              { id: 'HK_A', label: 'Halbklasse A (11)' },
-              { id: 'HK_B', label: 'Halbklasse B (10)' },
+              { id: 'ALL', label: `Alle (${state.students.length} SuS)` },
+              {
+                id: 'HK_A',
+                label: `Halbklasse A (${state.students.filter((s) => s.halfClass === 'HK_A').length})`,
+              },
+              {
+                id: 'HK_B',
+                label: `Halbklasse B (${state.students.filter((s) => s.halfClass === 'HK_B').length})`,
+              },
             ] as const
           ).map((f) => (
             <button

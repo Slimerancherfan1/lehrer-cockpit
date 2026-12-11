@@ -5,6 +5,7 @@ import {
   FileText,
   GraduationCap,
   LayoutDashboard,
+  ListChecks,
   PlayCircle,
   Printer,
   Settings,
@@ -19,6 +20,7 @@ const MOBILE_ITEMS: Array<{
 }> = [
   { id: 'cockpit', label: 'Cockpit', icon: LayoutDashboard },
   { id: 'live', label: 'Live', icon: PlayCircle },
+  { id: 'planung', label: 'Planung', icon: ListChecks },
   { id: 'pendenzen', label: 'Pendenzen', icon: ClipboardList },
   { id: 'druckbatch', label: 'Drucken', icon: Printer },
   { id: 'studio', label: 'Studio', icon: FileText },

@@ -56,4 +56,26 @@ describe('parseDebriefInput', () => {
       category: 'sabina',
     });
   });
+
+  it('erkennt frei gewählte Schüler-Pseudonyme (z. B. Fuchs, Luna) sicher im Debrief', () => {
+    const state = createDemoState();
+    state.students[0] = { ...state.students[0], initials: 'Fuchs' };
+    state.students[1] = { ...state.students[1], initials: 'Luna' };
+
+    const input = 'bei Fuchs sehr aufmerksam mitgearbeitet, für Luna krank notieren';
+    const result = parseDebriefInput(input, state);
+
+    expect(result.observations).toHaveLength(2);
+    expect(result.observations[0]).toMatchObject({
+      studentId: 'S01',
+      studentInitials: 'Fuchs',
+      text: 'Sehr aufmerksam mitgearbeitet',
+    });
+    expect(result.observations[1]).toMatchObject({
+      studentId: 'S02',
+      studentInitials: 'Luna',
+      isAbsenceHint: true,
+      text: 'Krank',
+    });
+  });
 });

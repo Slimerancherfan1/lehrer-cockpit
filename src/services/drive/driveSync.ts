@@ -1,10 +1,12 @@
-import { DRIVE_NAMING_CONVENTIONS } from '../../data/constants';
+import { DRIVE_NAMING_CONVENTIONS, SUBJECTS } from '../../data/constants';
 import type {
   CockpitState,
   DriveFileRecord,
   ExternalDriveUpdate,
+  LessonSlot,
   SyncConflict,
 } from '../../types/cockpit';
+import { formatSwissDate } from '../../utils/swissDate';
 import { buildWochenblattGoogleDocsRequests } from '../documents/googleDocsAdapter';
 import {
   createDriveConflictCopy,
@@ -370,4 +372,275 @@ export function detectExternalDriveChanges(
     }
   }
   return updates;
+}
+
+/**
+ * Extrahiert eine Google-Doc-/Drive-ID aus einer URL oder gibt eine direkte ID zurück.
+ */
+export function extractGoogleDocId(urlOrId?: string): string | null {
+  if (!urlOrId) return null;
+  const trimmed = urlOrId.trim();
+  if (!trimmed || trimmed.startsWith('#')) return null;
+
+  const docMatch = trimmed.match(/\/document\/d\/([a-zA-Z0-9_-]{10,})/);
+  if (docMatch) return docMatch[1];
+
+  const fileMatch = trimmed.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/);
+  if (fileMatch) return fileMatch[1];
+
+  if (/^[a-zA-Z0-9_-]{20,}$/.test(trimmed)) {
+    return trimmed;
+  }
+
+  return null;
+}
+
+/**
+ * Erstellt den strukturierten Feinplanungs-Block für Google Docs,
+ * inkl. eindeutiger Marker pro Lektion, damit bestehende Inhalte erhalten bleiben.
+ */
+export function buildLessonFeinplanungDocText(
+  lesson: LessonSlot,
+  _state?: CockpitState
+): string {
+  const startMarker = `=== COCKPIT LIVE-FEINPLANUNG (${lesson.id}) ===`;
+  const endMarker = `=== ENDE COCKPIT LIVE-FEINPLANUNG (${lesson.id}) ===`;
+  const hcLabel =
+    lesson.halfClass === 'ALL'
+      ? 'Ganze Klasse'
+      : lesson.halfClass === 'HK_A'
+        ? 'Halbklasse A'
+        : 'Halbklasse B';
+  const statusLabel =
+    lesson.status === 'done'
+      ? 'Erledigt'
+      : lesson.status === 'partial'
+        ? 'Teilweise'
+        : 'Offen';
+
+  const lines: string[] = [
+    startMarker,
+    `${SUBJECTS[lesson.subject].name} · ${lesson.weekday} ${formatSwissDate(lesson.date)} (${lesson.startTime}–${lesson.endTime}) · ${hcLabel}`,
+    `Titel: ${lesson.title}`,
+    `Status: ${statusLabel} | Durchdacht: ${lesson.review?.reviewed ? 'Ja' : 'Noch offen'}`,
+    '',
+    '4-Takt-Ablauf:',
+    `1. Stille-Start (3 Min.): ${lesson.fourTakt.stilleStart}`,
+    `2. Ich-Wir-Du (8-10 Min.): ${lesson.fourTakt.ichWirDu}`,
+    `3. Selbstständiges Arbeiten: ${lesson.fourTakt.selbststaendig}`,
+    `4. Blitz-Abschluss (5-8 Min.): ${lesson.fourTakt.blitzAbschluss}`,
+    '',
+    'Differenzierung:',
+    `○ Basis: ${lesson.basisTask}`,
+    `● GA: ${lesson.gaTask}`,
+    `★ EA: ${lesson.eaTask}`,
+    '',
+    `Material: ${lesson.materials.length > 0 ? lesson.materials.join(', ') : '—'}`,
+    `Reservationen: ${lesson.reservations.length > 0 ? lesson.reservations.join(', ') : '—'}`,
+  ];
+
+  if (lesson.feinplanungDetails?.trim()) {
+    lines.push('', 'Eigene Feinplanung / Ablauf-Notizen:', lesson.feinplanungDetails.trim());
+  }
+  if (lesson.notes.trim()) {
+    lines.push('', `Unterrichtsnotizen: ${lesson.notes.trim()}`);
+  }
+  if (lesson.carryOverNote?.trim()) {
+    lines.push(`Übertrag: ${lesson.carryOverNote.trim()}`);
+  }
+
+  lines.push(endMarker);
+  return lines.join('\n');
+}
+
+interface GoogleDocParagraphElement {
+  startIndex?: number;
+  endIndex?: number;
+  textRun?: { content?: string };
+}
+
+interface GoogleDocStructuralElement {
+  startIndex?: number;
+  endIndex?: number;
+  paragraph?: { elements?: GoogleDocParagraphElement[] };
+}
+
+function extractDocTextWithIndices(docJson: {
+  body?: { content?: GoogleDocStructuralElement[] };
+}): { fullText: string; endIndex: number } {
+  const contentList = docJson.body?.content || [];
+  let fullText = '';
+  let maxEndIndex = 1;
+
+  for (const el of contentList) {
+    if (typeof el.endIndex === 'number' && el.endIndex > maxEndIndex) {
+      maxEndIndex = el.endIndex;
+    }
+    const elements = el.paragraph?.elements || [];
+    for (const pel of elements) {
+      if (pel.textRun?.content) {
+        fullText += pel.textRun.content;
+      }
+    }
+  }
+  return { fullText, endIndex: Math.max(2, maxEndIndex) };
+}
+
+/**
+ * Liest den reinen Text eines Google Docs aus (um bestehende Feinplanungen ins Cockpit zu holen).
+ */
+export async function readGoogleDocPlainText(
+  fileId: string,
+  accessToken: string
+): Promise<string> {
+  const res = await fetch(
+    `https://docs.googleapis.com/v1/documents/${encodeURIComponent(fileId)}`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`Google Doc konnte nicht gelesen werden (${res.status})`);
+  }
+  const docJson = (await res.json()) as {
+    body?: { content?: GoogleDocStructuralElement[] };
+  };
+  return extractDocTextWithIndices(docJson).fullText.trim();
+}
+
+/**
+ * Synchronisiert die angepasste Live-Feinplanung direkt in 00_Cockpit_State.json
+ * sowie gezielt (marker-basiert, ohne bestehende Texte zu löschen) in das verknüpfte Google Doc.
+ */
+export async function syncLessonFeinplanungToDrive(params: {
+  state: CockpitState;
+  lesson: LessonSlot;
+  accessToken: string;
+  planungFolderId?: string;
+  createNewDocIfMissing?: boolean;
+}): Promise<{
+  updatedStateRecord?: DriveFileRecord;
+  docId?: string;
+  docUrl?: string;
+  docUpdated: boolean;
+}> {
+  const { state, lesson, accessToken, planungFolderId, createNewDocIfMissing } = params;
+
+  let updatedStateRecord: DriveFileRecord | undefined;
+  if (state.sync.fileRegistry.cockpit_state?.fileId || planungFolderId) {
+    updatedStateRecord = await saveCockpitStateToDrive({
+      state,
+      accessToken,
+      planungFolderId,
+    });
+  }
+
+  const feinLink = lesson.links.find((l) => l.kind === 'feinplanung');
+  let docId =
+    extractGoogleDocId(lesson.feinplanungDocId) ||
+    extractGoogleDocId(feinLink?.driveFileId) ||
+    extractGoogleDocId(feinLink?.url);
+
+  const blockText = buildLessonFeinplanungDocText(lesson, state);
+
+  if (!docId && createNewDocIfMissing) {
+    const createRes = await fetch('https://docs.googleapis.com/v1/documents', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        title: `Feinplanung_KW${lesson.weekNumber}_${SUBJECTS[lesson.subject].shortName}_${lesson.date}`,
+      }),
+    });
+    if (!createRes.ok) {
+      throw new Error(`Feinplanungs-Doc Erstellung fehlgeschlagen (${createRes.status})`);
+    }
+    const createdDoc = (await createRes.json()) as { documentId: string };
+    docId = createdDoc.documentId;
+
+    if (planungFolderId) {
+      await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+          docId
+        )}?addParents=${encodeURIComponent(planungFolderId)}`,
+        {
+          method: 'PATCH',
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      );
+    }
+  }
+
+  if (!docId) {
+    return { updatedStateRecord, docUpdated: false };
+  }
+
+  const docGet = await fetch(
+    `https://docs.googleapis.com/v1/documents/${encodeURIComponent(docId)}`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+  if (!docGet.ok) {
+    throw new Error(`Feinplanungs-Doc Lesen fehlgeschlagen (${docGet.status})`);
+  }
+  const docJson = (await docGet.json()) as {
+    body?: { content?: GoogleDocStructuralElement[] };
+  };
+  const { fullText, endIndex } = extractDocTextWithIndices(docJson);
+
+  const startMarker = `=== COCKPIT LIVE-FEINPLANUNG (${lesson.id}) ===`;
+  const endMarker = `=== ENDE COCKPIT LIVE-FEINPLANUNG (${lesson.id}) ===`;
+  const startOffset = fullText.indexOf(startMarker);
+  const endOffset = fullText.indexOf(endMarker);
+
+  const requests: Array<Record<string, unknown>> = [];
+  if (startOffset !== -1 && endOffset !== -1 && endOffset > startOffset) {
+    const rangeStart = 1 + startOffset;
+    const rangeEnd = 1 + endOffset + endMarker.length;
+    requests.push({
+      deleteContentRange: {
+        range: { startIndex: rangeStart, endIndex: rangeEnd },
+      },
+    });
+    requests.push({
+      insertText: {
+        location: { index: rangeStart },
+        text: blockText,
+      },
+    });
+  } else {
+    const insertAt = Math.max(1, endIndex - 1);
+    const prefix = fullText.trim().length > 0 ? '\n\n' : '';
+    requests.push({
+      insertText: {
+        location: { index: insertAt },
+        text: `${prefix}${blockText}\n`,
+      },
+    });
+  }
+
+  const batchRes = await fetch(
+    `https://docs.googleapis.com/v1/documents/${encodeURIComponent(docId)}:batchUpdate`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ requests }),
+    }
+  );
+  if (!batchRes.ok) {
+    throw new Error(`Feinplanungs-Doc Update fehlgeschlagen (${batchRes.status})`);
+  }
+
+  return {
+    updatedStateRecord,
+    docId,
+    docUrl: `https://docs.google.com/document/d/${docId}/edit`,
+    docUpdated: true,
+  };
 }

@@ -141,18 +141,41 @@ function detectPendingCategory(clause: string): PendingCategory | undefined {
   return undefined;
 }
 
+function escapeRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function findStudentInClause(clause: string, students: Student[]): Student | undefined {
-  // 1. Direkter Treffer für Initialen mit Punkten (z. B. L.M. oder L. M.)
-  for (const s of students) {
-    const cleanInit = s.initials.replace(/\s+/g, '');
-    const letters = cleanInit.replace(/\./g, '');
-    const spacedRegex = new RegExp(`\\b${letters[0]}\\.\\s*${letters[1]}\\.?`, 'i');
-    if (spacedRegex.test(clause)) {
+  // 1. Exakter Pseudonym-Treffer (z. B. "Fuchs", "Luna", "Kind 04", "L.M.")
+  const sortedByLen = [...students].sort(
+    (a, b) => b.initials.trim().length - a.initials.trim().length
+  );
+  for (const s of sortedByLen) {
+    const pseudonym = s.initials.trim();
+    if (pseudonym.length < 2) continue;
+    const escaped = escapeRegex(pseudonym);
+    const directRegex = new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}(?=$|[^\\p{L}\\p{N}])`, 'iu');
+    if (directRegex.test(clause)) {
       return s;
     }
   }
 
-  // 2. Treffer nach "bei XX" / "für XX" ohne Punkte (z. B. "bei LM")
+  // 2. Direkter Treffer für 2-Buchstaben-Initialen mit Punkten/Abstand (z. B. L.M. oder L. M.)
+  for (const s of students) {
+    const cleanInit = s.initials.replace(/\s+/g, '');
+    const letters = cleanInit.replace(/\./g, '');
+    if (letters.length === 2 && /^[A-ZÄÖÜ]{2}$/i.test(letters)) {
+      const spacedRegex = new RegExp(
+        `\\b${escapeRegex(letters[0])}\\.\\s*${escapeRegex(letters[1])}\\.?`,
+        'i'
+      );
+      if (spacedRegex.test(clause)) {
+        return s;
+      }
+    }
+  }
+
+  // 3. Treffer nach "bei XX" / "für XX" ohne Punkte (z. B. "bei LM")
   const matchNoDots = clause.match(/\b(?:bei|für|von)\s+([A-ZÄÖÜ]{2})\b/i);
   if (matchNoDots) {
     const pair = matchNoDots[1].toUpperCase();
@@ -190,10 +213,27 @@ function findBestTargetLesson(
 }
 
 function cleanObservationText(clause: string, student: Student): string {
-  const letters = student.initials.replace(/\./g, '');
-  const initPattern = new RegExp(`(?:bei|für|von)?\\s*\\b${letters[0]}\\.?\\s*${letters[1]}\\.?\\s*`, 'i');
-  let cleaned = clause
-    .replace(initPattern, '')
+  const pseudonym = student.initials.trim();
+  const letters = pseudonym.replace(/[.\s]/g, '');
+  let cleaned = clause;
+
+  if (pseudonym.length >= 2) {
+    const pseudoPattern = new RegExp(
+      `(?:bei|für|von)?\\s*${escapeRegex(pseudonym)}\\s*`,
+      'gi'
+    );
+    cleaned = cleaned.replace(pseudoPattern, '');
+  }
+
+  if (letters.length === 2 && /^[A-ZÄÖÜ]{2}$/i.test(letters)) {
+    const initPattern = new RegExp(
+      `(?:bei|für|von)?\\s*\\b${escapeRegex(letters[0])}\\.?\\s*${escapeRegex(letters[1])}\\.?\\s*`,
+      'gi'
+    );
+    cleaned = cleaned.replace(initPattern, '');
+  }
+
+  cleaned = cleaned
     .replace(/\b(notieren|aufschreiben|vermerken|festhalten|ins\s+sheet)\b/gi, '')
     .replace(/^[:\-\s]+|[:\-\s]+$/g, '')
     .trim();
