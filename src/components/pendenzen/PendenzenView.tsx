@@ -1,7 +1,23 @@
-import { useEffect, useState } from 'react';
-import { AlertCircle, Plus, Printer, Sparkles, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowRight,
+  CheckCircle2,
+  ListChecks,
+  Plus,
+  Printer,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
 import { PENDING_CATEGORIES, SUBJECT_LIST } from '../../data/constants';
-import type { CockpitState, NavTabId, PendingCategory, SubjectId } from '../../types/cockpit';
+import type {
+  CockpitState,
+  NavTabId,
+  PendingCategory,
+  SchoolWeek,
+  SubjectId,
+} from '../../types/cockpit';
+import { evaluateTeachingReadiness } from '../../services/planning/readinessEngine';
 import { isPrintRelatedTask } from '../../services/print/printSync';
 import { formatSwissDate, isTaskOverdue } from '../../utils/swissDate';
 import { StatusPill, SubjectBadge } from '../common/SubjectBadge';
@@ -14,6 +30,8 @@ export function PendenzenView({
   onAddTask,
   onDeleteTask,
   onNavigate,
+  onOpenLessonInPlanning,
+  onEnsureWeekAndGenerateLessons,
 }: {
   state: CockpitState;
   focusedTaskId?: string | null;
@@ -28,15 +46,20 @@ export function PendenzenView({
   }) => void;
   onDeleteTask: (taskId: string) => void;
   onNavigate?: (tab: NavTabId) => void;
+  onOpenLessonInPlanning?: (lessonId?: string) => void;
+  onEnsureWeekAndGenerateLessons?: (week: SchoolWeek) => void;
 }) {
   const [categoryFilter, setCategoryFilter] = useState<PendingCategory | 'ALL'>('ALL');
   const [showDone, setShowDone] = useState(false);
 
   const [newTitle, setNewTitle] = useState('');
-  const [newCategory, setNewCategory] = useState<PendingCategory>('drucken');
+  const [newNotes, setNewNotes] = useState('');
+  const [newCategory, setNewCategory] = useState<PendingCategory>('planung');
   const [categoryTouched, setCategoryTouched] = useState(false);
   const [newDueDate, setNewDueDate] = useState(state.meta.activeDemoDate);
   const [newSubject, setNewSubject] = useState<SubjectId | ''>('');
+
+  const readiness = useMemo(() => evaluateTeachingReadiness(state), [state]);
 
   useEffect(() => {
     if (!focusedTaskId) return;
@@ -73,8 +96,10 @@ export function PendenzenView({
       category: newCategory,
       dueDate: newDueDate,
       subject: newSubject || undefined,
+      notes: newNotes.trim() || undefined,
     });
     setNewTitle('');
+    setNewNotes('');
     setCategoryTouched(false);
   };
 
@@ -133,6 +158,100 @@ export function PendenzenView({
           </button>
         ))}
       </div>
+
+      {/* Sektion 0: Mitdenk-Radar für Unterrichts-Sicherheit & kommende Feinplanungen */}
+      <section className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50/75 p-4 dark:border-amber-800/70 dark:bg-amber-950/25">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display flex items-center gap-2 text-sm font-bold text-amber-950 dark:text-amber-200">
+            <ListChecks className="h-4 w-4 text-amber-700 dark:text-amber-400" />
+            Unterrichts-Sicherheit &amp; Feinplanungen (2-Wochen-Horizont)
+          </h2>
+          <span className="font-mono text-xs font-semibold text-amber-900 dark:text-amber-300">
+            {readiness.twoWeekHorizon.reviewedCount}/{readiness.twoWeekHorizon.totalCount} Feinplanungen ready
+          </span>
+        </div>
+
+        {readiness.alerts.length === 0 ? (
+          <div className="flex items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-xs font-semibold text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>
+              Nächster Schultag ({readiness.weekdayFull}, {formatSwissDate(readiness.nextDay.date)}) und 2-Wochen-Horizont sind komplett durchgespielt &amp; ready!
+            </span>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {readiness.alerts.map((alert) => {
+              const cls =
+                alert.severity === 'critical'
+                  ? 'border-red-300 bg-white dark:border-red-800/70 dark:bg-slate-900'
+                  : alert.severity === 'high'
+                    ? 'border-amber-300 bg-white dark:border-amber-800/70 dark:bg-slate-900'
+                    : 'border-sky-200 bg-white dark:border-sky-800/70 dark:bg-slate-900';
+              return (
+                <div
+                  key={alert.id}
+                  className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-xs ${cls}`}
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                          alert.severity === 'critical'
+                            ? 'bg-red-600 text-white'
+                            : alert.severity === 'high'
+                              ? 'bg-amber-600 text-white'
+                              : 'bg-sky-700 text-white'
+                        }`}
+                      >
+                        {alert.severity === 'critical'
+                          ? 'Dringend'
+                          : alert.severity === 'high'
+                            ? 'Planung'
+                            : 'Klärung'}
+                      </span>
+                      <span className="font-bold text-ink dark:text-white">
+                        {alert.title}
+                      </span>
+                    </div>
+                    <p className="text-stone-600 dark:text-slate-300">
+                      {alert.description}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (alert.weekToGenerate && onEnsureWeekAndGenerateLessons) {
+                        const targetWeekObj =
+                          alert.weekToCreate ||
+                          state.weeks.find(
+                            (w) => w.weekNumber === alert.weekToGenerate
+                          );
+                        if (targetWeekObj) {
+                          onEnsureWeekAndGenerateLessons(targetWeekObj);
+                        }
+                      }
+                      if (alert.targetTab === 'planung' && onOpenLessonInPlanning) {
+                        onOpenLessonInPlanning(alert.focusTarget?.id);
+                      } else {
+                        onNavigate?.(alert.targetTab);
+                      }
+                    }}
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                      alert.severity === 'critical'
+                        ? 'bg-red-700 text-white hover:bg-red-800'
+                        : 'bg-stone-900 text-white hover:bg-stone-800 dark:bg-amber-500 dark:text-stone-950'
+                    }`}
+                  >
+                    <span>{alert.ctaLabel}</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       {/* Sektion 1: Überfällig / Nachfassen */}
       {overdueTasks.length > 0 && (
@@ -326,6 +445,15 @@ export function PendenzenView({
             value={newDueDate}
             onChange={(e) => setNewDueDate(e.target.value)}
             className="rounded-lg border border-stone-200 bg-paper px-3 py-2 font-mono text-sm text-ink dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+          />
+        </div>
+        <div className="mt-3 grid gap-3 sm:grid-cols-4">
+          <input
+            type="text"
+            value={newNotes}
+            onChange={(e) => setNewNotes(e.target.value)}
+            placeholder="Notiz / Details (optional, z. B. Idee für iPad-Roadmap oder Prüfungsstoff)..."
+            className="rounded-lg border border-stone-200 bg-paper px-3 py-2 text-xs text-ink focus:border-stone-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white sm:col-span-4"
           />
         </div>
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2">

@@ -58,9 +58,30 @@ Wenn du in einem neuen Chat direkt weiterarbeiten möchtest, kopiere einfach die
 - `npm run build`: `tsc -b && vite build` fehlerfrei abgeschlossen.
 - Automatisches Deployment auf GitHub Pages bei Push auf `main` über `.github/workflows/deploy.yml`.
 
+### Phase 2 (Gamification & Welt) + Phase 3: Unterrichts-Bereitschaft ("Wirklich Ready")
+1. **Nächste-Woche- & 2-Wochen-Horizont-Erkennung (`src/services/planning/readinessEngine.ts`, `planningAudit.ts`)**
+   - Automatische Wochenstatus-Synchronisation beim Datumswechsel (`syncWeekStatusesForDate`), Ferienwochen-Erkennung (`isBielHolidayWeek`) und 1-Klick-Anlage fehlender Schulwochen inkl. 6 Standard-Lektionen (`ensureWeekAndGenerateLessons`).
+   - Erweiterte Google-Drive-Discovery (`driveDiscovery.ts`) sucht Feinplanungs-Docs auch direkt in `10_DEUTSCH`, `20_FRANZOESISCH`, `30_NMG`, `40_MEDIEN & INFORMATIK` und `01_PLANUNG/03_Wochenplanung`.
+2. **Aktive Pendenzen-Verzahnung & Nathin-Guide (`PendenzenView.tsx`, `CockpitView.tsx`, `nathinGuide.ts`)**
+   - Ungeprüfte oder fehlende Feinplanungen für den nächsten Schultag & die nächsten 2 Schulwochen erscheinen direkt im Pendenzen-Radar («Unterrichts-Sicherheit & Feinplanungen»), im Start-Cockpit-Banner und ganz vorne im Nathin-Guide («Am Montag geht es weiter...»).
+   - Idempotente Einmal-Migration (`applyTeacherReadinessMigration`) trägt die offenen Kern-Pendenzen ein (NMG-Folgethema + Sabina-Meldung, offene Tests in Deutsch/NMG/M&I, Französisch-Termine prüfen, iPad Gamified Roadmap).
+3. **6-Punkte-Durchspiel-Assistent ("Bin ich wirklich ready?") (`PlanungsCheckView.tsx`, `LiveModeView.tsx`)**
+   - Prüft Ablauf, «Was sage ich den Kindern?», Material/Mitnehmen, ● GA & ★ EA für schnelle Kinder, Hausaufgaben/Gleichschritt und fachspezifische Checks (z. B. Französisch-Aussprache).
+   - Zeigt Platzhalter-Blocker & Hinweise mit Inline-Quick-Fix und einem 1-Klick-Prompt für Gemini («Mit Gemini fixen»).
+4. **Prüfungs-Klarheit & Freitags-GA-Gleichschritt (`ExamsView.tsx`, `FridayCheckView.tsx`)**
+   - 4-Fach-Prüfungs-Ampel, neue Tests planen, Datum-Status «Ungefähr» vs. «Definitiv ✅», «An Sabina gemeldet ✅» & 1-Klick-Übersicht für Sabina kopieren.
+   - Freitags-Check unterstützt bei `–` fehlendem Grundanspruch die direkte Erfassung der GA-Nachhol-HA bis nächste Woche inkl. Kontroll-Pendenz.
+
 ---
 
-## 2. Als Nächstes — Phase 2: Gamification & Nathin-Shop
+## 2. Als Nächstes — Backlog & Ideen
+
+### Idee: iPad Gamified Schüler-Roadmap (mögliche Wochenblatt-Alternative)
+- **Konzept:** Wie in Medien & Informatik für alle Fächer prüfen, ob die Kinder auf dem iPad eine gamifizierte Lern-Roadmap erhalten, die das klassische Papier-Wochenblatt ganz oder teilweise ersetzt.
+- **Ziele:** SuS sehen jederzeit ihren eigenen Status/Fortschritt (○ Basis, ● GA, ★ EA erledigt vs. noch offen), welche Aufgaben als Nächstes anstehen und erhalten spielerisches Fortschritts-Feedback.
+- **Offene Pendenz im Cockpit:** Als `pend-readiness-ipad-roadmap` im Pendenzen-Radar hinterlegt.
+
+### Offene Details aus früherer Phase 2-Planung
 
 Ziel von Phase 2 ist es, den Alltag mit einer klaren Übersicht («Wohin gehen wir?») motivierend und spürbar belohnend zu machen, ohne dass es im Klassenzimmer unruhig wirkt:
 

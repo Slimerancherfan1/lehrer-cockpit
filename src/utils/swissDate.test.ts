@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  createSchoolWeekForDate,
   formatSwissLongDate,
+  getFridayOfIsoWeek,
+  getMondayOfIsoWeek,
   getNextSchoolDay,
   getQuarterForWeek,
   getTodayIsoDate,
+  isBielHolidayWeek,
 } from './swissDate';
 
 describe('swissDate helpers', () => {
@@ -28,5 +32,20 @@ describe('swissDate helpers', () => {
     expect(info.isToday).toBe(true);
     expect(info.weekday).toBe('Fr');
     expect(info.weekNumber).toBe(50);
+  });
+
+  it('berechnet Wochen-Montag, Freitag, neue Schulwochen und Bieler Ferienwochen korrekt', () => {
+    expect(getMondayOfIsoWeek('2026-12-12')).toBe('2026-12-07');
+    expect(getFridayOfIsoWeek('2026-12-12')).toBe('2026-12-11');
+
+    const kw51 = createSchoolWeekForDate('2026-12-14');
+    expect(kw51.weekNumber).toBe(51);
+    expect(kw51.startDate).toBe('2026-12-14');
+    expect(kw51.endDate).toBe('2026-12-18');
+    expect(kw51.label).toBe('14.12.2026–18.12.2026');
+
+    expect(isBielHolidayWeek('2026-12-14')).toBe(false);
+    expect(isBielHolidayWeek('2026-12-21')).toBe(true);
+    expect(isBielHolidayWeek('2026-12-28')).toBe(true);
   });
 });

@@ -29,9 +29,11 @@ import type {
   LessonSlot,
   LessonStatus,
   NavTabId,
+  SchoolWeek,
 } from '../../types/cockpit';
 import { TIMETABLE_TEMPLATE } from '../../data/constants';
 import {
+  createSchoolWeekForDate,
   diffDays,
   formatSwissDate,
   formatSwissDateShort,
@@ -43,6 +45,7 @@ import {
 import { getGeminiDebriefUrl } from '../../services/debrief/geminiBridge';
 import { evaluateExamStoffGarantie } from '../../services/automations/automationEngine';
 import { auditGrobplanung } from '../../services/planning/planningAudit';
+import { evaluateTeachingReadiness } from '../../services/planning/readinessEngine';
 import {
   classifyPrintJobSchedule,
   getNextPrintMondayWindow,
@@ -58,6 +61,8 @@ export function CockpitView({
   onSetLessonStatus,
   onOpenInLiveMode,
   onOpenPlanningCheck,
+  onOpenLessonInPlanningCheck,
+  onEnsureWeekAndGenerateLessons,
   onApproveProposal,
   onDismissProposal,
   onTriggerWeekClose,
@@ -76,6 +81,8 @@ export function CockpitView({
   onSetLessonStatus: (lessonId: string, status: LessonStatus) => void;
   onOpenInLiveMode: (lessonId: string) => void;
   onOpenPlanningCheck: (subTab: 'feinplanung' | 'grobplanung') => void;
+  onOpenLessonInPlanningCheck?: (lessonId?: string) => void;
+  onEnsureWeekAndGenerateLessons?: (week: SchoolWeek) => void;
   onApproveProposal: (proposalId: string) => void;
   onDismissProposal: (proposalId: string) => void;
   onTriggerWeekClose: () => void;
@@ -220,6 +227,7 @@ export function CockpitView({
   ).length;
 
   const planAudit = useMemo(() => auditGrobplanung(state), [state]);
+  const readiness = useMemo(() => evaluateTeachingReadiness(state), [state]);
   const grobWarnCount = planAudit.issues.filter(
     (i) => i.severity === 'error' || i.severity === 'warning'
   ).length;
@@ -332,10 +340,14 @@ export function CockpitView({
               ) : (
                 <button
                   type="button"
-                  onClick={() => onOpenPlanningCheck('feinplanung')}
+                  onClick={() =>
+                    onOpenLessonInPlanningCheck
+                      ? onOpenLessonInPlanningCheck(lesson.id)
+                      : onOpenPlanningCheck('feinplanung')
+                  }
                   className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 transition hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300"
                 >
-                  Prüfen →
+                  Durchspielen →
                 </button>
               )}
               {lesson.reservations[0] && (
@@ -618,12 +630,81 @@ export function CockpitView({
             )}
           </div>
 
+          {/* Unterrichts-Ready-Banner für den nächsten Schultag */}
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs ${
+              readiness.nextDayStatus === 'ready'
+                ? 'border-emerald-200 bg-emerald-50/75 text-emerald-950 dark:border-emerald-800/60 dark:bg-emerald-950/25 dark:text-emerald-200'
+                : readiness.nextDayStatus === 'missing_lessons'
+                  ? 'border-red-300 bg-red-50/85 text-red-950 dark:border-red-800/70 dark:bg-red-950/30 dark:text-red-200'
+                  : 'border-amber-300 bg-amber-50/85 text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-200'
+            }`}
+          >
+            <div className="min-w-0 flex-1">
+              {readiness.nextDayStatus === 'ready' ? (
+                <p className="font-semibold">
+                  ✅ {readiness.weekdayFull} ({formatSwissDateShort(nextDay.date)}): Alle Feinplanungen durchgespielt &amp; ready!
+                </p>
+              ) : readiness.nextDayStatus === 'missing_lessons' ? (
+                <p className="font-semibold">
+                  🔴 {readiness.weekdayFull} ({formatSwissDateShort(nextDay.date)}, KW {nextDay.weekNumber}): Noch keine Lektionen/Feinplanungen erfasst!
+                </p>
+              ) : (
+                <p className="font-semibold">
+                  🟠 {readiness.weekdayFull} ({formatSwissDateShort(nextDay.date)}): {readiness.nextDayUnreviewed.length}/{readiness.nextDayLessons.length} Feinplanungen noch nicht durchgespielt
+                </p>
+              )}
+            </div>
+            {readiness.nextDayStatus === 'missing_lessons' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const weekObj =
+                    state.weeks.find((w) => w.weekNumber === nextDay.weekNumber) ||
+                    createSchoolWeekForDate(nextDay.date);
+                  onEnsureWeekAndGenerateLessons?.(weekObj);
+                  onOpenLessonInPlanningCheck?.();
+                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-red-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-red-800"
+              >
+                KW {nextDay.weekNumber} anlegen &amp; prüfen →
+              </button>
+            ) : readiness.nextDayStatus === 'unreviewed' ? (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenLessonInPlanningCheck
+                    ? onOpenLessonInPlanningCheck(readiness.nextDayUnreviewed[0]?.id)
+                    : onOpenPlanningCheck('feinplanung')
+                }
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-stone-900 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-stone-800 dark:bg-amber-500 dark:text-stone-950"
+              >
+                Jetzt durchspielen →
+              </button>
+            ) : null}
+          </div>
+
           {displayedLessons.length === 0 ? (
             <div className="paper-card space-y-3 rounded-xl p-6 text-center text-sm text-stone-500 dark:text-slate-400">
               <p>
                 Für {formatSwissDate(nextDay.date)} (KW {nextDay.weekNumber}) sind im Cockpit noch keine Lektionen erfasst.
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2">
+                {onEnsureWeekAndGenerateLessons && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const weekObj =
+                        state.weeks.find((w) => w.weekNumber === nextDay.weekNumber) ||
+                        createSchoolWeekForDate(nextDay.date);
+                      onEnsureWeekAndGenerateLessons(weekObj);
+                      onOpenLessonInPlanningCheck?.();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-stone-800 dark:bg-amber-500 dark:text-stone-950"
+                  >
+                    Standard-Lektionen für KW {nextDay.weekNumber} anlegen &amp; prüfen
+                  </button>
+                )}
                 {linkedPlanningDocs.map((doc) => (
                   <a
                     key={doc.key}

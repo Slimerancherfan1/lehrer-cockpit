@@ -7,6 +7,8 @@ import type {
   CockpitMeta,
   CockpitState,
   CustomAutomationRule,
+  DiscoveredFeinplanungDoc,
+  ExamItem,
   ExternalDriveUpdate,
   GuideFocusTarget,
   LessonReviewState,
@@ -31,6 +33,7 @@ import type {
   WochenblattDocument,
   WorldThemeId,
 } from '../types/cockpit';
+import { EXAM_MILESTONE_LABELS } from '../data/constants';
 import { createDemoState } from '../data/demoState';
 import {
   addCustomQuest,
@@ -103,7 +106,9 @@ import {
 import {
   buildStandardWeekLessons,
   getDefaultLessonReview,
+  syncWeekStatusesForDate,
 } from '../services/planning/planningAudit';
+import { applyTeacherReadinessMigration } from '../services/planning/readinessEngine';
 import type { NathinGuideAction } from '../services/guide/nathinGuide';
 import {
   isPrintRelatedTask,
@@ -131,6 +136,7 @@ interface UiSlice {
   wochenblattFolderId?: string;
   driveFolderLinks: Record<string, string>;
   driveExternalUpdates: ExternalDriveUpdate[];
+  discoveredFeinplanungDocs: DiscoveredFeinplanungDoc[];
   guideFocusTarget: GuideFocusTarget | null;
   selectedLiveLessonId: string | null;
   planungSubTab: 'feinplanung' | 'grobplanung';
@@ -154,6 +160,7 @@ interface CockpitStore extends UiSlice {
   clearGuideFocus: () => void;
   navigateWithGuide: (action: NathinGuideAction) => void;
   openLessonInLiveMode: (lessonId: string, openEditor?: boolean) => void;
+  openLessonInPlanningCheck: (lessonId?: string) => void;
   openStudentEditorInSettings: () => void;
 
   // Theme, Audio, Meta
@@ -191,6 +198,9 @@ interface CockpitStore extends UiSlice {
         | 'carryOverNote'
         | 'feinplanungDetails'
         | 'feinplanungDocId'
+        | 'teacherScript'
+        | 'homeworkAssignment'
+        | 'subjectPrepNote'
       >
     >
   ) => void;
@@ -216,6 +226,7 @@ interface CockpitStore extends UiSlice {
   ) => void;
   generateMissingLessonsForWeek: (weekNumber: number) => void;
   addUpcomingSchoolWeek: (week: SchoolWeek) => void;
+  ensureWeekAndGenerateLessons: (week: SchoolWeek) => void;
   submitDebrief: (parsed: ParsedDebriefResult) => void;
 
   // Schüler-Pseudonyme & Klassenliste
@@ -271,12 +282,39 @@ interface CockpitStore extends UiSlice {
     note?: string
   ) => void;
   removeExamMakeup: (examId: string, studentId: string) => void;
+  addExam: (
+    exam: Omit<ExamItem, 'id' | 'milestones' | 'absences' | 'signatures'>
+  ) => void;
+  updateExam: (
+    examId: string,
+    patch: Partial<
+      Pick<
+        ExamItem,
+        | 'title'
+        | 'date'
+        | 'weekNumber'
+        | 'subject'
+        | 'kind'
+        | 'weight'
+        | 'durationLabel'
+        | 'specialCheckNote'
+        | 'dateStatus'
+        | 'reportedToPartner'
+      >
+    >
+  ) => void;
+  deleteExam: (examId: string) => void;
 
   // Freitags-Abhak-Modus
   setWeeklyCheckMark: (
     weekNumber: number,
     studentId: string,
     mark: WeeklyCheckMark
+  ) => void;
+  setWeeklyGaFollowUp: (
+    weekNumber: number,
+    studentId: string,
+    note: string
   ) => void;
   markAllRemainingOk: (weekNumber: number) => void;
 
@@ -399,6 +437,8 @@ function mergeRemoteCockpitState(
     customRules: remote.customRules || localState.customRules || defaults.customRules,
     ruleSettings: remote.ruleSettings || localState.ruleSettings || defaults.ruleSettings,
     undoHistory: remote.undoHistory || localState.undoHistory || [],
+    weeklyGaFollowUps:
+      remote.weeklyGaFollowUps || localState.weeklyGaFollowUps || {},
     sync: {
       ...defaults.sync,
       ...(remote.sync || {}),
@@ -580,6 +620,7 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
     browserOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
     driveFolderLinks: {},
     driveExternalUpdates: [],
+    discoveredFeinplanungDocs: [],
     guideFocusTarget: null,
     selectedLiveLessonId: null,
     planungSubTab: 'feinplanung',
@@ -603,6 +644,7 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
             customRules: saved.customRules || defaults.customRules,
             ruleSettings: saved.ruleSettings || defaults.ruleSettings,
             undoHistory: saved.undoHistory || [],
+            weeklyGaFollowUps: saved.weeklyGaFollowUps || {},
           }
         : defaults;
 
@@ -615,7 +657,8 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
         base.meta = applyDateToMeta(base.meta, getTodayIsoDate(), true);
       }
 
-      const withRadar = syncPrintTasksToPrintJobs(runExam14DayRadarRule(base));
+      const migrated = applyTeacherReadinessMigration(base);
+      const withRadar = syncPrintTasksToPrintJobs(runExam14DayRadarRule(migrated));
       const online = typeof navigator !== 'undefined' ? navigator.onLine : true;
       withRadar.sync.status = computeSyncStatus(withRadar, online);
       applyDarkClass(withRadar.meta.darkMode);
@@ -691,6 +734,16 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
       });
     },
 
+    openLessonInPlanningCheck(lessonId) {
+      set({
+        activeTab: 'planung',
+        planungSubTab: 'feinplanung',
+        guideFocusTarget: lessonId
+          ? { type: 'feinplanung_review', id: lessonId }
+          : { type: 'feinplanung_review' },
+      });
+    },
+
     openStudentEditorInSettings() {
       set({
         activeTab: 'einstellungen',
@@ -756,6 +809,7 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
       persistAndSet((prev) =>
         runExam14DayRadarRule({
           ...prev,
+          weeks: syncWeekStatusesForDate(prev.weeks, date),
           meta: applyDateToMeta(prev.meta, date, false),
         })
       );
@@ -771,6 +825,7 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
       persistAndSet((prev) =>
         runExam14DayRadarRule({
           ...prev,
+          weeks: syncWeekStatusesForDate(prev.weeks, today),
           meta: applyDateToMeta(prev.meta, today, true),
         })
       );
@@ -834,7 +889,7 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
 
     async resetDemoData() {
       await clearOfflineDb();
-      const fresh = createDemoState();
+      const fresh = applyTeacherReadinessMigration(createDemoState());
       applyDarkClass(fresh.meta.darkMode);
       set({
         state: fresh,
@@ -1193,7 +1248,7 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
           return {
             ...prev,
             weeks: [...prev.weeks, week].sort(
-              (a, b) => a.weekNumber - b.weekNumber
+              (a, b) => a.startDate.localeCompare(b.startDate)
             ),
           };
         },
@@ -1204,6 +1259,51 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
         }
       );
       get().showToast(`KW ${week.weekNumber} zur Grobplanung hinzugefügt.`);
+    },
+
+    ensureWeekAndGenerateLessons(week) {
+      let addedCount = 0;
+      persistAndSet(
+        (prev) => {
+          const exists = prev.weeks.some((w) => w.weekNumber === week.weekNumber);
+          const nextWeeks = exists
+            ? prev.weeks
+            : [...prev.weeks, week].sort((a, b) =>
+                a.startDate.localeCompare(b.startDate)
+              );
+          const targetWeek =
+            nextWeeks.find((w) => w.weekNumber === week.weekNumber) || week;
+          const templateLessons = buildStandardWeekLessons(targetWeek);
+          const existing = prev.lessons.filter(
+            (l) => l.weekNumber === targetWeek.weekNumber
+          );
+          const missing = templateLessons.filter(
+            (cand) =>
+              !existing.some(
+                (ex) =>
+                  ex.weekday === cand.weekday &&
+                  ex.subject === cand.subject &&
+                  ex.halfClass === cand.halfClass
+              )
+          );
+          addedCount = missing.length;
+          return {
+            ...prev,
+            weeks: syncWeekStatusesForDate(nextWeeks, prev.meta.activeDemoDate),
+            lessons: missing.length > 0 ? [...prev.lessons, ...missing] : prev.lessons,
+          };
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: `ensure-kw-${week.weekNumber}`,
+          description: `KW ${week.weekNumber} & Standard-Lektionen angelegt`,
+        }
+      );
+      get().showToast(
+        addedCount > 0
+          ? `KW ${week.weekNumber} bereit: ${addedCount} Standard-Lektion(en) zum Durchspielen angelegt.`
+          : `KW ${week.weekNumber} hat bereits alle 6 Standard-Slots.`
+      );
     },
 
     updateStudent(studentId, patch) {
@@ -1920,6 +2020,77 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
       }));
     },
 
+    addExam(exam) {
+      const id = `exam-${Date.now()}`;
+      persistAndSet(
+        (prev) => {
+          const milestones = EXAM_MILESTONE_LABELS.map((label, idx) => ({
+            id: `ms-${idx + 1}`,
+            step: idx + 1,
+            label,
+            done: false,
+          }));
+          const signatures: Record<string, boolean> = {};
+          const gradeEntries: CockpitState['gradeSheets'][string]['entries'] = {};
+          for (const s of prev.students) {
+            signatures[s.id] = false;
+            gradeEntries[s.id] = { studentId: s.id, achievedPoints: null };
+          }
+          const newExam: ExamItem = {
+            ...exam,
+            id,
+            milestones,
+            absences: [],
+            signatures,
+          };
+          return runExam14DayRadarRule({
+            ...prev,
+            exams: [...prev.exams, newExam],
+            gradeSheets: {
+              ...prev.gradeSheets,
+              [id]: {
+                examId: id,
+                maxPoints: 20,
+                entries: gradeEntries,
+              },
+            },
+          });
+        },
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: id,
+          description: `Prüfung geplant: ${exam.title}`,
+        }
+      );
+      get().showToast(`Prüfung «${exam.title}» geplant.`);
+    },
+
+    updateExam(examId, patch) {
+      persistAndSet(
+        (prev) =>
+          runExam14DayRadarRule({
+            ...prev,
+            exams: prev.exams.map((ex) =>
+              ex.id === examId ? { ...ex, ...patch } : ex
+            ),
+          }),
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: examId,
+          description: `Prüfung aktualisiert (${examId})`,
+        }
+      );
+      get().showToast('Prüfungs-Details aktualisiert.');
+    },
+
+    deleteExam(examId) {
+      persistAndSet((prev) => ({
+        ...prev,
+        exams: prev.exams.filter((ex) => ex.id !== examId),
+      }));
+      get().showToast('Prüfung entfernt.');
+    },
+
     setWeeklyCheckMark(weekNumber, studentId, mark) {
       const sound = get().state.meta.soundEnabled;
       persistAndSet(
@@ -1966,6 +2137,26 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
           actionType: 'sync_sheet_friday_check',
           targetKey: `friday-check-kw${weekNumber}`,
           description: `Freitags-Check KW ${weekNumber} aktualisiert`,
+        }
+      );
+    },
+
+    setWeeklyGaFollowUp(weekNumber, studentId, note) {
+      persistAndSet(
+        (prev) => ({
+          ...prev,
+          weeklyGaFollowUps: {
+            ...(prev.weeklyGaFollowUps || {}),
+            [weekNumber]: {
+              ...((prev.weeklyGaFollowUps || {})[weekNumber] || {}),
+              [studentId]: note,
+            },
+          },
+        }),
+        {
+          actionType: 'save_cockpit_state',
+          targetKey: `ga-followup-kw${weekNumber}-${studentId}`,
+          description: `GA-Nachhol-HA KW ${weekNumber} für ${studentId} gespeichert`,
         }
       );
     },
@@ -2796,15 +2987,18 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
             nextMeta = applyDateToMeta(nextMeta, getTodayIsoDate(), true);
           }
 
+          const migratedBase = applyTeacherReadinessMigration({
+            ...baseState,
+            meta: nextMeta,
+          });
           const withRadar = syncPrintTasksToPrintJobs(
             runExam14DayRadarRule({
-              ...baseState,
-              meta: nextMeta,
+              ...migratedBase,
               sync: {
-                ...baseState.sync,
+                ...migratedBase.sync,
                 lastSyncedAt: new Date().toISOString(),
                 fileRegistry: {
-                  ...baseState.sync.fileRegistry,
+                  ...migratedBase.sync.fileRegistry,
                   ...discovered.fileRegistry,
                 },
               },
@@ -2829,6 +3023,7 @@ export const useCockpitStore = create<CockpitStore>((set, get) => {
             wochenblattFolderId: discovered.wochenblattFolderId,
             driveFolderLinks: discovered.folderLinks,
             driveExternalUpdates: externalChanges,
+            discoveredFeinplanungDocs: discovered.feinplanungDocs,
           };
         });
 

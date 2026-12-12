@@ -1,4 +1,4 @@
-import type { QuarterId } from '../types/cockpit';
+import type { QuarterId, SchoolWeek } from '../types/cockpit';
 
 export function parseIsoDate(dateStr: string): Date {
   const [y, m, d] = dateStr.split('-').map(Number);
@@ -158,4 +158,58 @@ export function formatSwissDateTime(isoStr: string): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+export function addDaysIso(dateStr: string, days: number): string {
+  const dt = parseIsoDate(dateStr);
+  dt.setDate(dt.getDate() + days);
+  return toIsoDate(dt);
+}
+
+export function getMondayOfIsoWeek(dateStr: string): string {
+  const dt = parseIsoDate(dateStr);
+  const day = dt.getDay(); // 0=So..6=Sa
+  const diffToMonday = day === 0 ? -6 : 1 - day;
+  dt.setDate(dt.getDate() + diffToMonday);
+  return toIsoDate(dt);
+}
+
+export function getFridayOfIsoWeek(dateStr: string): string {
+  return addDaysIso(getMondayOfIsoWeek(dateStr), 4);
+}
+
+export function isBielHolidayWeek(mondayIso: string): boolean {
+  const monday = getMondayOfIsoWeek(mondayIso);
+  const holidayRanges: Array<[string, string]> = [
+    ['2026-12-21', '2027-01-03'], // Weihnachtsferien 2026/27
+    ['2027-02-15', '2027-02-21'], // Sportferien 2027
+    ['2027-04-12', '2027-04-25'], // Frühlingsferien 2027
+    ['2027-07-05', '2027-08-15'], // Sommerferien 2027
+  ];
+  return holidayRanges.some(([start, end]) => monday >= start && monday <= end);
+}
+
+export function createSchoolWeekForDate(
+  dateStr: string,
+  status: SchoolWeek['status'] = 'upcoming'
+): SchoolWeek {
+  const startDate = getMondayOfIsoWeek(dateStr);
+  const endDate = getFridayOfIsoWeek(startDate);
+  const weekNumber = getIsoWeekNumber(startDate);
+  const quarter = getQuarterForWeek(weekNumber);
+  const isHoliday = isBielHolidayWeek(startDate);
+
+  return {
+    weekNumber,
+    quarter,
+    label: `${formatSwissDate(startDate)}–${formatSwissDate(endDate)}`,
+    startDate,
+    endDate,
+    status,
+    weekGoal: isHoliday
+      ? `Schulferien (Stadt Biel · KW ${weekNumber})`
+      : `Wochenziel KW ${weekNumber} festlegen`,
+    haFocus: isHoliday ? 'Keine Ferien-Hausaufgaben' : '10–15 Min. (4-Säulen-HA)',
+    specialNote: isHoliday ? 'Schulferien Stadt Biel' : undefined,
+  };
 }

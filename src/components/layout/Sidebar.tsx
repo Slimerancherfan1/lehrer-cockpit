@@ -15,7 +15,7 @@ import {
   Users,
 } from 'lucide-react';
 import type { CockpitState, NavTabId } from '../../types/cockpit';
-import { auditGrobplanung } from '../../services/planning/planningAudit';
+import { evaluateTeachingReadiness } from '../../services/planning/readinessEngine';
 import { isTaskOverdue } from '../../utils/swissDate';
 import { countActionableWorldBadges } from '../../services/gamification/gamificationEngine';
 import { getRankTitleForLevel } from '../../data/gamificationCatalog';
@@ -50,7 +50,16 @@ export function Sidebar({
     0
   );
   const openSabina = state.sabinaHandovers.filter((h) => !h.done).length;
-  const openFeinplanungen = auditGrobplanung(state).unreviewedUpcomingLessons.length;
+  const readiness = evaluateTeachingReadiness(state);
+  const missingHorizonCount = readiness.twoWeekHorizon.missingWeekSlots.reduce(
+    (sum, m) => sum + Math.max(0, m.expectedCount - m.existingCount),
+    0
+  );
+  const openFeinplanungen =
+    readiness.twoWeekHorizon.unreviewedLessons.length + missingHorizonCount;
+  const planungUrgent =
+    readiness.nextDayStatus !== 'ready' && readiness.daysUntil <= 2;
+  const pendenzenBadge = openPendenzen + (planungUrgent ? 1 : 0);
   const worldBadges = countActionableWorldBadges(state.gamification);
 
   const pinnedReward = state.gamification.realLifeRewards.find(
@@ -82,13 +91,14 @@ export function Sidebar({
       label: 'Planungs-Check',
       icon: ListChecks,
       badge: openFeinplanungen > 0 ? openFeinplanungen : undefined,
+      badgeAlert: planungUrgent,
     },
     {
       id: 'pendenzen',
       label: 'Pendenzen-Radar',
       icon: ClipboardList,
-      badge: openPendenzen > 0 ? openPendenzen : undefined,
-      badgeAlert: overdueCount > 0,
+      badge: pendenzenBadge > 0 ? pendenzenBadge : undefined,
+      badgeAlert: overdueCount > 0 || planungUrgent,
     },
     {
       id: 'druckbatch',

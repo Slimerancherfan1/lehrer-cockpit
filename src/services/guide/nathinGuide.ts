@@ -1,8 +1,15 @@
 import { SUBJECTS } from '../../data/constants';
 import type { CockpitState, GuideFocusTarget, NavTabId } from '../../types/cockpit';
-import { diffDays, formatSwissDate, getNextSchoolDay, isTaskOverdue } from '../../utils/swissDate';
+import {
+  diffDays,
+  formatSwissDate,
+  formatSwissDateShort,
+  getNextSchoolDay,
+  isTaskOverdue,
+} from '../../utils/swissDate';
 import { evaluateExamStoffGarantie } from '../automations/automationEngine';
-import { auditGrobplanung, isLessonReviewed } from '../planning/planningAudit';
+import { auditGrobplanung } from '../planning/planningAudit';
+import { evaluateTeachingReadiness } from '../planning/readinessEngine';
 
 export type NathinGuidePriority = 'critical' | 'high' | 'medium' | 'low';
 
@@ -64,6 +71,46 @@ export function buildNathinGuideQueue(state: CockpitState): NathinGuideAction[] 
     });
   }
 
+  const readiness = evaluateTeachingReadiness(state);
+
+  // 2b. Dringende Unterrichts-Sicherheit für den nächsten Schultag
+  if (readiness.nextDayStatus === 'missing_lessons') {
+    const prefix =
+      readiness.daysUntil === 0
+        ? `Heute (${readiness.weekdayFull}, ${formatSwissDateShort(nextDay.date)})`
+        : readiness.daysUntil === 1
+          ? `Morgen (${readiness.weekdayFull}, ${formatSwissDateShort(nextDay.date)})`
+          : `Am ${readiness.weekdayFull} (${formatSwissDateShort(nextDay.date)})`;
+    actions.push({
+      id: `guide-next-missing-kw${nextDay.weekNumber}`,
+      priority: readiness.daysUntil <= 2 ? 'critical' : 'high',
+      category: 'feinplanung_review',
+      badgeLabel: 'Feinplanung fehlt!',
+      message: `${prefix} geht es weiter — noch keine Lektionen/Feinplanungen für KW ${nextDay.weekNumber} erfasst!`,
+      ctaLabel: 'Jetzt anlegen & prüfen',
+      targetTab: 'planung',
+      focusTarget: { type: 'feinplanung_review' },
+    });
+  } else if (readiness.nextDayStatus === 'unreviewed') {
+    const first = readiness.nextDayUnreviewed[0];
+    const prefix =
+      readiness.daysUntil === 0
+        ? `Heute (${readiness.weekdayFull}, ${formatSwissDateShort(nextDay.date)})`
+        : readiness.daysUntil === 1
+          ? `Morgen (${readiness.weekdayFull}, ${formatSwissDateShort(nextDay.date)})`
+          : `Am ${readiness.weekdayFull} (${formatSwissDateShort(nextDay.date)})`;
+    actions.push({
+      id: `guide-fein-next-${first.id}`,
+      priority: readiness.daysUntil <= 2 ? 'critical' : 'high',
+      category: 'feinplanung_review',
+      badgeLabel: 'Unterrichts-Ready?',
+      message: `${prefix} geht es weiter — ${readiness.nextDayUnreviewed.length}/${readiness.nextDayLessons.length} Feinplanungen noch nicht durchgespielt! Nächste: ${SUBJECTS[first.subject].shortName} «${first.title}».`,
+      ctaLabel: 'Jetzt durchspielen',
+      targetTab: 'planung',
+      focusTarget: { type: 'feinplanung_review', id: first.id },
+    });
+  }
+
   // 3. Offene 1-Klick-Automations-Vorschläge
   for (const prop of state.proposals) {
     actions.push({
@@ -122,42 +169,71 @@ export function buildNathinGuideQueue(state: CockpitState): NathinGuideAction[] 
     }
   }
 
-  // 6. Ungeprüfte Feinplanungen (nächster Schultag zuerst, dann aktuelle Woche)
-  const immediateUnreviewed = state.lessons
-    .filter(
-      (l) =>
-        !l.isCancelled &&
-        !isLessonReviewed(l) &&
-        (l.date === nextDay.date || l.weekNumber === state.meta.currentWeekNumber)
-    )
-    .sort((a, b) => {
-      const aNext = a.date === nextDay.date ? 0 : 1;
-      const bNext = b.date === nextDay.date ? 0 : 1;
-      if (aNext !== bNext) return aNext - bNext;
-      return a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime);
-    });
-
-  if (immediateUnreviewed.length > 0) {
-    const first = immediateUnreviewed[0];
+  // 6. Weitere ungeprüfte Feinplanungen & fehlende Wochen im 2-Wochen-Horizont
+  const remainingMissingWeeks = readiness.twoWeekHorizon.missingWeekSlots.filter(
+    (m) => !(m.weekNumber === nextDay.weekNumber && readiness.nextDayStatus === 'missing_lessons')
+  );
+  for (const mw of remainingMissingWeeks.slice(0, 2)) {
     actions.push({
-      id: `guide-fein-${first.id}`,
+      id: `guide-horizon-missing-kw${mw.weekNumber}`,
       priority: 'high',
-      category: 'feinplanung_review',
-      badgeLabel: 'Feinplanung durchdenken',
-      message: `${immediateUnreviewed.length} Feinplanung(en) für ${nextDay.weekday} / KW ${state.meta.currentWeekNumber} noch ungeprüft — als Nächstes: ${SUBJECTS[first.subject].shortName} «${first.title}».`,
-      ctaLabel: 'Jetzt durchdenken',
+      category: 'grobplanung',
+      badgeLabel: '2-Wochen-Horizont',
+      message: `KW ${mw.weekNumber} (${mw.label}): Noch ${mw.expectedCount - mw.existingCount} Lektion(en) nicht erfasst.`,
+      ctaLabel: 'Woche ergänzen',
       targetTab: 'planung',
-      focusTarget: { type: 'feinplanung_review', id: first.id },
+      focusTarget: { type: 'feinplanung_review' },
     });
   }
 
+  const remainingUnreviewed = readiness.twoWeekHorizon.unreviewedLessons.filter(
+    (l) => l.date !== nextDay.date
+  );
+  if (remainingUnreviewed.length > 0) {
+    const firstRem = remainingUnreviewed[0];
+    actions.push({
+      id: `guide-fein-horizon-${firstRem.id}`,
+      priority: 'high',
+      category: 'feinplanung_review',
+      badgeLabel: 'Feinplanung durchspielen',
+      message: `Kommende 2 Wochen: Noch ${remainingUnreviewed.length} Feinplanung(en) offen — als Nächstes KW ${firstRem.weekNumber} (${firstRem.weekday}): ${SUBJECTS[firstRem.subject].shortName} «${firstRem.title}».`,
+      ctaLabel: 'Jetzt durchspielen',
+      targetTab: 'planung',
+      focusTarget: { type: 'feinplanung_review', id: firstRem.id },
+    });
+  }
+
+  // 6b. Ungefähre / unbestätigte Prüfungstermine (in den nächsten 45 Tagen)
+  for (const ex of readiness.examReadiness.unconfirmedExams) {
+    const daysLeft = diffDays(activeDate, ex.date);
+    if (daysLeft >= 0 && daysLeft <= 45) {
+      actions.push({
+        id: `guide-exam-tentative-${ex.id}`,
+        priority: 'medium',
+        category: 'exam_stoff',
+        badgeLabel: 'Prüfungsdatum klären',
+        message: `${SUBJECTS[ex.subject].shortName}: Termin «${ex.title}» (${formatSwissDate(ex.date)}) steht noch auf «Ungefähr».`,
+        ctaLabel: 'Im Prüfungs-Radar klären',
+        targetTab: 'pruefungen',
+        focusTarget: { type: 'exam', id: ex.id },
+      });
+    }
+  }
+
   // 7. Grobplanungs-Lücken & Warnungen
+  const coveredMissingWeeks = new Set(
+    readiness.twoWeekHorizon.missingWeekSlots.map((m) => m.weekNumber)
+  );
+  if (readiness.nextDayStatus === 'missing_lessons') {
+    coveredMissingWeeks.add(nextDay.weekNumber);
+  }
   const grobAudit = auditGrobplanung(state);
   const importantGrobIssues = grobAudit.issues
     .filter(
       (i) =>
         (i.severity === 'error' || i.severity === 'warning') &&
-        i.category !== 'feinplanung_review'
+        i.category !== 'feinplanung_review' &&
+        !(i.category === 'missing_lessons' && coveredMissingWeeks.has(i.weekNumber))
     )
     .slice(0, 3);
 

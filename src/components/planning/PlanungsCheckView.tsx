@@ -6,19 +6,24 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
+  Copy,
   Edit3,
   ExternalLink,
+  FolderSearch,
   Info,
   ListChecks,
   Plus,
   Printer,
+  Save,
   Sparkles,
 } from 'lucide-react';
-import { SUBJECTS } from '../../data/constants';
+import { SUBJECTS, SUBJECT_READINESS_PROMPTS } from '../../data/constants';
 import type {
   CockpitState,
+  DiscoveredFeinplanungDoc,
   GuideFocusTarget,
   LessonReviewState,
+  LessonSlot,
   NavTabId,
   PendingCategory,
   PrintJob,
@@ -26,34 +31,45 @@ import type {
   SubjectId,
 } from '../../types/cockpit';
 import {
-  analyzeLessonFeinplanungHints,
+  analyzeLessonFeinplanungProblems,
   auditGrobplanung,
   getDefaultLessonReview,
+  getLessonReadinessSummary,
   isLessonReviewed,
 } from '../../services/planning/planningAudit';
-import { formatSwissDate, getNextSchoolDay } from '../../utils/swissDate';
+import {
+  buildGeminiLessonFixPrompt,
+  evaluateTeachingReadiness,
+} from '../../services/planning/readinessEngine';
+import { getGeminiDebriefUrl } from '../../services/debrief/geminiBridge';
+import { formatSwissDate, formatSwissDateShort, getNextSchoolDay } from '../../utils/swissDate';
 import { SubjectBadge } from '../common/SubjectBadge';
 
-type FeinFilter = 'next_day' | 'current_week' | 'open_only' | 'all';
+type FeinFilter = 'open_only' | 'next_day' | 'next_week' | 'horizon_2w' | 'all';
 
 export function PlanungsCheckView({
   state,
   activeSubTab,
   focusTarget,
+  discoveredFeinplanungDocs = [],
   onChangeSubTab,
   onUpdateLessonReview,
+  onUpdateLessonFeinplanung,
   onOpenInLiveMode,
   onAddPendingTask,
   onAddPrintJob,
   onUpdateSchoolWeek,
   onGenerateMissingLessons,
   onAddUpcomingWeek,
+  onEnsureWeekAndGenerateLessons,
+  onImportFromDriveDoc,
   onNavigate,
   onShowToast,
 }: {
   state: CockpitState;
   activeSubTab: 'feinplanung' | 'grobplanung';
   focusTarget: GuideFocusTarget | null;
+  discoveredFeinplanungDocs?: DiscoveredFeinplanungDoc[];
   onChangeSubTab: (tab: 'feinplanung' | 'grobplanung') => void;
   onUpdateLessonReview: (
     lessonId: string,
@@ -62,6 +78,28 @@ export function PlanungsCheckView({
       orgTodoNote?: string;
       checklist?: Partial<LessonReviewState['checklist']>;
     }
+  ) => void;
+  onUpdateLessonFeinplanung: (
+    lessonId: string,
+    patch: Partial<
+      Pick<
+        LessonSlot,
+        | 'title'
+        | 'basisTask'
+        | 'gaTask'
+        | 'eaTask'
+        | 'materials'
+        | 'reservations'
+        | 'fourTakt'
+        | 'notes'
+        | 'carryOverNote'
+        | 'feinplanungDetails'
+        | 'feinplanungDocId'
+        | 'teacherScript'
+        | 'homeworkAssignment'
+        | 'subjectPrepNote'
+      >
+    >
   ) => void;
   onOpenInLiveMode: (lessonId: string, openEditor?: boolean) => void;
   onAddPendingTask: (task: {
@@ -78,6 +116,8 @@ export function PlanungsCheckView({
   ) => void;
   onGenerateMissingLessons: (weekNumber: number) => void;
   onAddUpcomingWeek: (week: SchoolWeek) => void;
+  onEnsureWeekAndGenerateLessons: (week: SchoolWeek) => void;
+  onImportFromDriveDoc?: (lessonId: string, docUrlOrId: string) => Promise<void>;
   onNavigate: (tab: NavTabId) => void;
   onShowToast: (msg: string) => void;
 }) {
@@ -85,13 +125,28 @@ export function PlanungsCheckView({
   const nextDay = getNextSchoolDay(activeDate);
 
   const report = useMemo(() => auditGrobplanung(state), [state]);
+  const readiness = useMemo(() => evaluateTeachingReadiness(state), [state]);
 
   const [filter, setFilter] = useState<FeinFilter>('open_only');
   const [selectedLessonId, setSelectedLessonId] = useState<string>(
-    report.unreviewedUpcomingLessons[0]?.id || state.lessons[0]?.id || ''
+    readiness.twoWeekHorizon.unreviewedLessons[0]?.id ||
+      report.unreviewedUpcomingLessons[0]?.id ||
+      state.lessons[0]?.id ||
+      ''
   );
   const [orgInput, setOrgInput] = useState('');
   const [orgCategory, setOrgCategory] = useState<PendingCategory>('material');
+
+  // Inline Quick-Fix Editor für akute Lücken direkt in der Durchspiel-Karte
+  const [quickEditOpen, setQuickEditOpen] = useState(false);
+  const [qeTitle, setQeTitle] = useState('');
+  const [qeGa, setQeGa] = useState('');
+  const [qeEa, setQeEa] = useState('');
+  const [qeScript, setQeScript] = useState('');
+  const [qeHomework, setQeHomework] = useState('');
+  const [qeMaterials, setQeMaterials] = useState('');
+  const [qeSubjectPrep, setQeSubjectPrep] = useState('');
+  const [showDriveDocs, setShowDriveDocs] = useState(false);
 
   // Grobplanung: Neue Woche anlegen
   const maxWeekNum = state.weeks.reduce(
@@ -113,26 +168,40 @@ export function PlanungsCheckView({
   const sortedUpcoming = useMemo(() => {
     const relevantWeeks = new Set(
       state.weeks
-        .filter((w) => w.status === 'current' || w.status === 'upcoming')
+        .filter(
+          (w) =>
+            w.status === 'current' ||
+            w.status === 'upcoming' ||
+            w.endDate >= activeDate
+        )
         .map((w) => w.weekNumber)
     );
     return state.lessons
-      .filter((l) => !l.isCancelled && relevantWeeks.has(l.weekNumber))
+      .filter(
+        (l) =>
+          !l.isCancelled &&
+          (relevantWeeks.has(l.weekNumber) || l.date >= activeDate)
+      )
       .sort(
         (a, b) =>
           a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime)
       );
-  }, [state.lessons, state.weeks]);
+  }, [state.lessons, state.weeks, activeDate]);
+
+  const horizonWeekNumbers = useMemo(
+    () => new Set(readiness.twoWeekHorizon.horizonWeeks.map((w) => w.weekNumber)),
+    [readiness.twoWeekHorizon.horizonWeeks]
+  );
 
   const filteredLessons = useMemo(() => {
     return sortedUpcoming.filter((l) => {
       if (filter === 'next_day') return l.date === nextDay.date;
-      if (filter === 'current_week')
-        return l.weekNumber === state.meta.currentWeekNumber;
+      if (filter === 'next_week') return l.weekNumber === nextDay.weekNumber;
+      if (filter === 'horizon_2w') return horizonWeekNumbers.has(l.weekNumber);
       if (filter === 'open_only') return !isLessonReviewed(l);
       return true;
     });
-  }, [filter, nextDay.date, sortedUpcoming, state.meta.currentWeekNumber]);
+  }, [filter, nextDay.date, nextDay.weekNumber, horizonWeekNumbers, sortedUpcoming]);
 
   const activeLesson =
     state.lessons.find((l) => l.id === selectedLessonId) ||
@@ -142,6 +211,14 @@ export function PlanungsCheckView({
   useEffect(() => {
     if (activeLesson) {
       setOrgInput(activeLesson.review?.orgTodoNote || '');
+      setQeTitle(activeLesson.title);
+      setQeGa(activeLesson.gaTask);
+      setQeEa(activeLesson.eaTask);
+      setQeScript(activeLesson.teacherScript || '');
+      setQeHomework(activeLesson.homeworkAssignment || '');
+      setQeMaterials(activeLesson.materials.join('\n'));
+      setQeSubjectPrep(activeLesson.subjectPrepNote || '');
+      setQuickEditOpen(false);
     }
   }, [activeLesson?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -158,8 +235,11 @@ export function PlanungsCheckView({
       reviewed: true,
       checklist: {
         contentChecked: true,
+        teacherScriptChecked: true,
         materialsChecked: true,
         differentiationChecked: true,
+        homeworkChecked: true,
+        subjectSpecificChecked: true,
       },
       orgTodoNote: orgInput,
     });
@@ -170,10 +250,45 @@ export function PlanungsCheckView({
     if (nextCandidate) {
       setSelectedLessonId(nextCandidate.id);
       onShowToast(
-        `«${activeLesson.title}» durchdacht ✅ (+15 XP) — nächste Lektion geladen.`
+        `«${activeLesson.title}» ist Unterrichts-Ready ✅ (+15 XP) — nächste Lektion geladen.`
       );
     } else {
-      onShowToast('Alle anstehenden Feinplanungen sind durchdacht! (+15 XP)');
+      onShowToast('Alle anstehenden Feinplanungen sind durchgespielt & ready! (+15 XP)');
+    }
+  };
+
+  const handleSaveQuickEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeLesson) return;
+    onUpdateLessonFeinplanung(activeLesson.id, {
+      title: qeTitle.trim() || activeLesson.title,
+      gaTask: qeGa.trim() || activeLesson.gaTask,
+      eaTask: qeEa.trim() || activeLesson.eaTask,
+      teacherScript: qeScript.trim() || undefined,
+      homeworkAssignment: qeHomework.trim() || undefined,
+      subjectPrepNote: qeSubjectPrep.trim() || undefined,
+      materials: qeMaterials
+        .split('\n')
+        .map((m) => m.trim())
+        .filter(Boolean),
+    });
+    setQuickEditOpen(false);
+  };
+
+  const handleCopyGeminiFix = async (openTab: boolean) => {
+    if (!activeLesson) return;
+    const problems = analyzeLessonFeinplanungProblems(activeLesson, state);
+    const prompt = buildGeminiLessonFixPrompt(activeLesson, problems);
+    try {
+      await navigator.clipboard.writeText(prompt);
+      onShowToast(
+        'Fix-Prompt für Gemini kopiert — direkt einfügen & Lücke gemeinsam schliessen.'
+      );
+    } catch {
+      onShowToast('Bitte Gemini öffnen und Lektions-Lücken dort beschreiben.');
+    }
+    if (openTab) {
+      window.open(getGeminiDebriefUrl(state), '_blank', 'noopener,noreferrer');
     }
   };
 
@@ -290,15 +405,120 @@ export function PlanungsCheckView({
       </section>
 
       {activeSubTab === 'feinplanung' ? (
-        <div className="grid gap-5 lg:grid-cols-12">
+        <div className="space-y-4">
+          {/* Warnkarte falls im 2-Wochen-Horizont (nächste Woche!) Lektionen fehlen */}
+          {readiness.twoWeekHorizon.missingWeekSlots.length > 0 && (
+            <section className="space-y-2 rounded-xl border border-red-300 bg-red-50/80 p-3.5 dark:border-red-900/70 dark:bg-red-950/30">
+              <p className="flex items-center gap-1.5 text-xs font-bold text-red-900 dark:text-red-200">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                Lücke im 2-Wochen-Horizont: Fehlende Lektionen für kommende Schulwochen
+              </p>
+              <div className="space-y-2">
+                {readiness.twoWeekHorizon.missingWeekSlots.map((slot) => (
+                  <div
+                    key={slot.weekNumber}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-white px-3 py-2 text-xs dark:border-red-900/60 dark:bg-slate-900"
+                  >
+                    <div>
+                      <span className="font-mono font-bold text-ink dark:text-white">
+                        KW {slot.weekNumber} ({slot.label})
+                      </span>
+                      <span className="ml-2 text-stone-600 dark:text-slate-300">
+                        {slot.existingCount}/{slot.expectedCount} Lektionen erfasst
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onEnsureWeekAndGenerateLessons(slot.weekObj)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-red-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-800"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Standard-Lektionen anlegen &amp; durchspielen
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Gefundene Google Drive Feinplanungs-Docs (falls verbunden) */}
+          {discoveredFeinplanungDocs.length > 0 && (
+            <section className="paper-card rounded-xl p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-bold text-ink dark:text-white">
+                  <FolderSearch className="h-4 w-4 text-sky-600" />
+                  {discoveredFeinplanungDocs.length} Feinplanungs-Dokument(e) in Google Drive gefunden
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowDriveDocs((v) => !v)}
+                  className="rounded-lg border border-stone-200 bg-paper px-2.5 py-1 font-semibold text-ink hover:bg-stone-200/70 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                >
+                  {showDriveDocs ? 'Ausblenden' : 'Liste anzeigen & verknüpfen'}
+                </button>
+              </div>
+              {showDriveDocs && (
+                <div className="mt-2.5 max-h-48 space-y-1.5 overflow-y-auto border-t border-stone-100 pt-2.5 dark:border-slate-800">
+                  {discoveredFeinplanungDocs.map((doc) => (
+                    <div
+                      key={doc.fileId}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-200 bg-paper px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-900"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-semibold text-ink dark:text-white">
+                          {doc.name}
+                        </p>
+                        <p className="text-[11px] text-stone-500">
+                          {doc.folderName}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {doc.webViewLink && (
+                          <a
+                            href={doc.webViewLink}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded border border-stone-200 bg-white px-2 py-1 text-[11px] font-medium text-ink dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                          >
+                            Öffnen <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                        {activeLesson && onImportFromDriveDoc && (
+                          <button
+                            type="button"
+                            onClick={() => onImportFromDriveDoc(activeLesson.id, doc.fileId)}
+                            className="rounded bg-sky-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-sky-800"
+                          >
+                            Mit aktiver Lektion verknüpfen
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          <div className="grid gap-5 lg:grid-cols-12">
           {/* Linke Spalte: Filter & Lektionsliste */}
           <div className="space-y-3 lg:col-span-5">
             <div className="flex flex-wrap gap-1.5">
               {(
                 [
-                  { id: 'open_only', label: `Noch offen (${report.unreviewedUpcomingLessons.length})` },
-                  { id: 'next_day', label: `Nächster Tag (${nextDay.weekday})` },
-                  { id: 'current_week', label: `KW ${state.meta.currentWeekNumber}` },
+                  {
+                    id: 'open_only',
+                    label: `Noch offen (${sortedUpcoming.filter((l) => !isLessonReviewed(l)).length})`,
+                  },
+                  {
+                    id: 'next_day',
+                    label: `Nächster Tag (${nextDay.weekday} ${formatSwissDateShort(nextDay.date)})`,
+                  },
+                  { id: 'next_week', label: `KW ${nextDay.weekNumber}` },
+                  {
+                    id: 'horizon_2w',
+                    label: `2-Wochen-Horizont (${readiness.twoWeekHorizon.totalCount})`,
+                  },
                   { id: 'all', label: `Alle (${sortedUpcoming.length})` },
                 ] as const
               ).map((f) => (
@@ -320,11 +540,11 @@ export function PlanungsCheckView({
             <div className="space-y-2">
               {filteredLessons.length === 0 ? (
                 <div className="paper-card rounded-xl p-6 text-center text-xs text-stone-500 dark:text-slate-400">
-                  Keine offenen Lektionen in diesem Filter — stark!
+                  Keine Lektionen in diesem Filter — falls kommende Wochen fehlen, oben mit 1 Klick anlegen.
                 </div>
               ) : (
                 filteredLessons.map((lesson) => {
-                  const reviewed = isLessonReviewed(lesson);
+                  const summary = getLessonReadinessSummary(lesson);
                   const active = activeLesson?.id === lesson.id;
                   return (
                     <button
@@ -346,12 +566,16 @@ export function PlanungsCheckView({
                         </div>
                         <span
                           className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                            reviewed
+                            summary.status === 'ready'
                               ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
-                              : 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300'
+                              : summary.status === 'in_progress'
+                                ? 'bg-sky-100 text-sky-900 dark:bg-sky-950/70 dark:text-sky-300'
+                                : 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300'
                           }`}
                         >
-                          {reviewed ? 'Durchdacht ✅' : 'Noch prüfen'}
+                          {summary.status === 'ready'
+                            ? 'Ready ✅'
+                            : `${summary.checkedCount}/${summary.totalCount} geprüft`}
                         </span>
                       </div>
                       <p className="mt-1.5 text-xs font-bold text-ink dark:text-white">
@@ -364,12 +588,14 @@ export function PlanungsCheckView({
             </div>
           </div>
 
-          {/* Rechte Spalte: Aktive Abfrage-Karte */}
+          {/* Rechte Spalte: Tiefe Durchspiel-Karte ("Bin ich wirklich ready?") */}
           <div className="lg:col-span-7">
             {activeLesson ? (
               (() => {
                 const review = activeLesson.review || getDefaultLessonReview();
-                const hints = analyzeLessonFeinplanungHints(activeLesson, state);
+                const summary = getLessonReadinessSummary(activeLesson);
+                const problems = analyzeLessonFeinplanungProblems(activeLesson, state);
+                const subjectPrompt = SUBJECT_READINESS_PROMPTS[activeLesson.subject];
                 const feinLink = activeLesson.links.find(
                   (l) => l.kind === 'feinplanung'
                 );
@@ -385,6 +611,19 @@ export function PlanungsCheckView({
                             subject={activeLesson.subject}
                             halfClass={activeLesson.halfClass}
                           />
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                              summary.status === 'ready'
+                                ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/70 dark:text-emerald-300'
+                                : summary.status === 'in_progress'
+                                  ? 'bg-sky-100 text-sky-900 dark:bg-sky-950/70 dark:text-sky-300'
+                                  : 'bg-red-100 text-red-900 dark:bg-red-950/70 dark:text-red-300'
+                            }`}
+                          >
+                            {summary.status === 'ready'
+                              ? 'Unterrichts-Ready ✅'
+                              : `In Prüfung (${summary.checkedCount}/${summary.totalCount})`}
+                          </span>
                         </div>
                         <h2 className="font-display mt-2 text-lg font-bold text-ink dark:text-white">
                           {activeLesson.title}
@@ -404,25 +643,216 @@ export function PlanungsCheckView({
                         )}
                         <button
                           type="button"
+                          onClick={() => setQuickEditOpen((v) => !v)}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                            quickEditOpen
+                              ? 'border-stone-900 bg-stone-900 text-white dark:border-amber-500 dark:bg-amber-500 dark:text-stone-950'
+                              : 'border-stone-200 bg-white text-ink hover:bg-stone-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white'
+                          }`}
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                          {quickEditOpen ? 'Quick-Fix schliessen' : 'Hier direkt fixen'}
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => onOpenInLiveMode(activeLesson.id, true)}
                           className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-ink hover:bg-stone-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                         >
-                          <Edit3 className="h-3.5 w-3.5" />
-                          Im Live-Modus bearbeiten
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          Live-Editor
                         </button>
                       </div>
                     </div>
 
-                    {/* Automatische Hinweise aus Analyse */}
-                    {hints.length > 0 && (
-                      <div className="space-y-1 rounded-xl border border-amber-300 bg-amber-50/80 p-3 text-xs text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-200">
-                        <p className="flex items-center gap-1.5 font-bold">
-                          <Sparkles className="h-3.5 w-3.5" />
-                          Nathin-Check: Darauf solltest du kurz achten:
+                    {/* Inline Quick-Fix Formular */}
+                    {quickEditOpen && (
+                      <form
+                        onSubmit={handleSaveQuickEdit}
+                        className="space-y-3 rounded-xl border border-sky-300 bg-sky-50/70 p-3.5 text-xs dark:border-sky-800 dark:bg-sky-950/30"
+                      >
+                        <p className="font-bold text-sky-950 dark:text-sky-100">
+                          Lektion direkt hier vervollständigen &amp; absichern:
                         </p>
-                        <ul className="list-disc space-y-0.5 pl-4">
-                          {hints.map((h, i) => (
-                            <li key={i}>{h}</li>
+                        <div className="grid gap-2.5 sm:grid-cols-2">
+                          <div className="sm:col-span-2">
+                            <label className="mb-1 block font-semibold text-stone-600 dark:text-slate-300">
+                              Lektionstitel / Thema
+                            </label>
+                            <input
+                              type="text"
+                              value={qeTitle}
+                              onChange={(e) => setQeTitle(e.target.value)}
+                              className="w-full rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs text-ink dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block font-semibold text-stone-600 dark:text-slate-300">
+                              ● Grundanspruch (GA — Pflicht für alle)
+                            </label>
+                            <input
+                              type="text"
+                              value={qeGa}
+                              onChange={(e) => setQeGa(e.target.value)}
+                              className="w-full rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs text-ink dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block font-semibold text-stone-600 dark:text-slate-300">
+                              ★ Erweiterter Anspruch (wenn Kinder schneller sind)
+                            </label>
+                            <input
+                              type="text"
+                              value={qeEa}
+                              onChange={(e) => setQeEa(e.target.value)}
+                              placeholder="Konkreter Zusatzauftrag..."
+                              className="w-full rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs text-ink dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="mb-1 block font-semibold text-stone-600 dark:text-slate-300">
+                              Was sage ich den Kindern genau? (Einstieg, Auftragserklärung, Übergänge)
+                            </label>
+                            <textarea
+                              rows={2}
+                              value={qeScript}
+                              onChange={(e) => setQeScript(e.target.value)}
+                              placeholder="z. B. Erst gemeinsam Beispiel 1 lösen, dann 15 Min. Partnerarbeit, Stopp-Signal bei ..."
+                              className="w-full rounded-lg border border-stone-200 bg-white p-2 text-xs text-ink dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block font-semibold text-stone-600 dark:text-slate-300">
+                              Hausaufgaben / Freitags-GA-Nachhol-Auftrag
+                            </label>
+                            <input
+                              type="text"
+                              value={qeHomework}
+                              onChange={(e) => setQeHomework(e.target.value)}
+                              placeholder="z. B. Wer ● GA bis 11:00 nicht hat: AH S. 126 fertig"
+                              className="w-full rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs text-ink dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block font-semibold text-stone-600 dark:text-slate-300">
+                              {subjectPrompt.noteLabel}
+                            </label>
+                            <input
+                              type="text"
+                              value={qeSubjectPrep}
+                              onChange={(e) => setQeSubjectPrep(e.target.value)}
+                              placeholder={subjectPrompt.notePlaceholder}
+                              className="w-full rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs text-ink dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="mb-1 block font-semibold text-stone-600 dark:text-slate-300">
+                              Material &amp; Mitnehmen (eine Zeile pro Stück)
+                            </label>
+                            <textarea
+                              rows={2}
+                              value={qeMaterials}
+                              onChange={(e) => setQeMaterials(e.target.value)}
+                              className="w-full rounded-lg border border-stone-200 bg-white p-2 text-xs text-ink dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setQuickEditOpen(false)}
+                            className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 font-semibold text-stone-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                          >
+                            Abbrechen
+                          </button>
+                          <button
+                            type="submit"
+                            className="inline-flex items-center gap-1 rounded-lg bg-sky-700 px-3.5 py-1.5 font-semibold text-white hover:bg-sky-800"
+                          >
+                            <Save className="h-3.5 w-3.5" />
+                            Änderungen speichern
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {/* Mitdenk-Probleme & 1-Klick-Fixes + Gemini-Brücke */}
+                    {problems.length > 0 && (
+                      <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50/80 p-3 text-xs text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-200">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="flex items-center gap-1.5 font-bold">
+                            <Sparkles className="h-3.5 w-3.5" />
+                            Cockpit-Mitdenk-Check ({problems.length} Punkt(e) prüfen):
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleCopyGeminiFix(false)}
+                              className="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-white px-2 py-1 text-[11px] font-semibold text-amber-950 hover:bg-amber-100 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-200"
+                            >
+                              <Copy className="h-3 w-3" />
+                              Fix-Prompt kopieren
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyGeminiFix(true)}
+                              className="inline-flex items-center gap-1 rounded-md bg-sky-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-sky-800"
+                            >
+                              <Sparkles className="h-3 w-3" />
+                              Mit Gemini fixen
+                            </button>
+                          </div>
+                        </div>
+                        <ul className="space-y-1.5">
+                          {problems.map((p) => (
+                            <li
+                              key={p.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/80 px-2.5 py-1.5 dark:bg-slate-900/70"
+                            >
+                              <span className="flex-1">
+                                <strong className="mr-1">
+                                  {p.severity === 'blocker'
+                                    ? '🔴'
+                                    : p.severity === 'warning'
+                                      ? '🟠'
+                                      : '💡'}
+                                </strong>
+                                {p.message}
+                              </span>
+                              {p.fixAction === 'quick_edit' && (
+                                <button
+                                  type="button"
+                                  onClick={() => setQuickEditOpen(true)}
+                                  className="rounded border border-stone-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-ink hover:bg-stone-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                                >
+                                  {p.fixLabel}
+                                </button>
+                              )}
+                              {p.fixAction === 'add_print' && (
+                                <button
+                                  type="button"
+                                  onClick={handleCreatePrintFromOrg}
+                                  className="rounded border border-amber-400 bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-950 hover:bg-amber-200"
+                                >
+                                  {p.fixLabel}
+                                </button>
+                              )}
+                              {p.fixAction === 'add_reservation' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onAddPendingTask({
+                                      title: `Geräte/Reservation klären: ${activeLesson.title}`,
+                                      category: 'material',
+                                      dueDate: activeLesson.date,
+                                      subject: activeLesson.subject,
+                                    });
+                                  }}
+                                  className="rounded border border-stone-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-ink hover:bg-stone-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                                >
+                                  {p.fixLabel}
+                                </button>
+                              )}
+                            </li>
                           ))}
                         </ul>
                       </div>
@@ -431,19 +861,27 @@ export function PlanungsCheckView({
                     {/* Kompakter Blick auf Feinplanung */}
                     <div className="grid gap-2.5 rounded-xl border border-stone-200 bg-paper p-3 text-xs dark:border-slate-700 dark:bg-slate-950 sm:grid-cols-2">
                       <div>
-                        <p className="font-bold text-stone-500">1. Stille-Start & 2. Ich-Wir-Du</p>
+                        <p className="font-bold text-stone-500">1. Stille-Start &amp; 2. Ich-Wir-Du</p>
                         <p className="mt-0.5 text-ink dark:text-slate-200">
                           {activeLesson.fourTakt.stilleStart} · {activeLesson.fourTakt.ichWirDu}
                         </p>
                       </div>
                       <div>
-                        <p className="font-bold text-stone-500">3. Selbstständig & 4. Abschluss</p>
+                        <p className="font-bold text-stone-500">3. Selbstständig &amp; 4. Abschluss</p>
                         <p className="mt-0.5 text-ink dark:text-slate-200">
                           {activeLesson.fourTakt.selbststaendig} · {activeLesson.fourTakt.blitzAbschluss}
                         </p>
                       </div>
-                      <div className="sm:col-span-2">
-                        <p className="font-bold text-stone-500">Material & Reservationen</p>
+                      <div>
+                        <p className="font-bold text-stone-500">● GA (Pflicht) &amp; ★ EA (Schnelle SuS)</p>
+                        <p className="mt-0.5 text-ink dark:text-slate-200">
+                          <strong>● GA:</strong> {activeLesson.gaTask}
+                          <br />
+                          <strong>★ EA:</strong> {activeLesson.eaTask}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="font-bold text-stone-500">Material &amp; Reservationen</p>
                         <p className="mt-0.5 text-ink dark:text-slate-200">
                           {activeLesson.materials.length > 0
                             ? activeLesson.materials.join(' · ')
@@ -453,6 +891,28 @@ export function PlanungsCheckView({
                             : ''}
                         </p>
                       </div>
+                      {(activeLesson.teacherScript ||
+                        activeLesson.homeworkAssignment ||
+                        activeLesson.subjectPrepNote) && (
+                        <div className="sm:col-span-2 space-y-1 border-t border-stone-200 pt-2 dark:border-slate-800">
+                          {activeLesson.teacherScript && (
+                            <p className="text-ink dark:text-slate-200">
+                              <strong>Was sage ich?</strong> {activeLesson.teacherScript}
+                            </p>
+                          )}
+                          {activeLesson.homeworkAssignment && (
+                            <p className="text-ink dark:text-slate-200">
+                              <strong>Hausaufgaben / GA-Sicherung:</strong>{' '}
+                              {activeLesson.homeworkAssignment}
+                            </p>
+                          )}
+                          {activeLesson.subjectPrepNote && (
+                            <p className="text-ink dark:text-slate-200">
+                              <strong>Fach-Notiz:</strong> {activeLesson.subjectPrepNote}
+                            </p>
+                          )}
+                        </div>
+                      )}
                       {activeLesson.feinplanungDetails && (
                         <div className="sm:col-span-2 border-t border-stone-200 pt-2 dark:border-slate-800">
                           <p className="font-bold text-stone-500">Eigene Feinplanung (Live)</p>
@@ -463,26 +923,43 @@ export function PlanungsCheckView({
                       )}
                     </div>
 
-                    {/* Abfrage-Checkliste */}
+                    {/* 6-Punkte-Durchspiel-Checkliste */}
                     <div className="space-y-2">
                       <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-stone-500 dark:text-slate-400">
                         <ClipboardCheck className="h-3.5 w-3.5" />
-                        Kurz-Abfrage: Ist diese Feinplanung wirklich durchdacht?
+                        Bin ich wirklich ready? (6-Punkte-Durchspiel-Check)
                       </p>
 
                       {(
                         [
                           {
                             key: 'contentChecked',
-                            label: 'Ablauf & 4-Takt-Schritte im Kopf durchgespielt (passt der Einstieg?)',
+                            label:
+                              '1. Ablauf durchgespielt: 4-Takt-Schritte & 45-Min.-Zeitbudget funktionieren',
+                          },
+                          {
+                            key: 'teacherScriptChecked',
+                            label:
+                              '2. Was sage ich den Kindern? Einstieg, Auftragserklärung & Übergänge sind klar',
                           },
                           {
                             key: 'materialsChecked',
-                            label: 'Kopien, Arbeitsblätter, Audio & Geräte/Reservationen sind geklärt',
+                            label:
+                              '3. Vorbereiten & Mitnehmen: Kopien, Arbeitsblätter, Lösungen & Geräte sind geklärt',
                           },
                           {
                             key: 'differentiationChecked',
-                            label: '○ Basis, ● GA, ★ EA und Zeitbudget (45 Min.) passen für meine Klasse',
+                            label:
+                              '4. Grundanspruch (● GA) & Schnelle Kinder (★ EA / erweiterter Anspruch) stehen fest',
+                          },
+                          {
+                            key: 'homeworkChecked',
+                            label:
+                              '5. Hausaufgaben & Gleichschritt: Klar, was HA ist und was bei fehlendem ● GA am Fr nachgeholt wird',
+                          },
+                          {
+                            key: 'subjectSpecificChecked',
+                            label: `6. ${subjectPrompt.checkLabel}`,
                           },
                         ] as const
                       ).map((item) => (
@@ -492,7 +969,7 @@ export function PlanungsCheckView({
                         >
                           <input
                             type="checkbox"
-                            checked={review.checklist[item.key]}
+                            checked={Boolean(review.checklist[item.key])}
                             onChange={(e) =>
                               onUpdateLessonReview(activeLesson.id, {
                                 checklist: { [item.key]: e.target.checked },
@@ -508,7 +985,7 @@ export function PlanungsCheckView({
                     {/* Was muss ich dafür noch organisieren? */}
                     <div className="space-y-2 rounded-xl border border-stone-200 bg-paper p-3 dark:border-slate-700 dark:bg-slate-950">
                       <label className="block text-xs font-bold text-ink dark:text-white">
-                        Was muss ich für diese Lektion noch organisieren / abklären?
+                        Was muss ich für diese Lektion noch organisieren / mitnehmen / abklären?
                       </label>
                       <div className="flex flex-wrap gap-2">
                         <input
@@ -528,6 +1005,7 @@ export function PlanungsCheckView({
                         >
                           <option value="material">Material / Technik</option>
                           <option value="drucken">Drucken / Kopieren</option>
+                          <option value="planung">Planung &amp; Unterricht</option>
                           <option value="sabina">Sabina</option>
                           <option value="korrigieren">Korrigieren</option>
                           <option value="eltern_admin">Eltern / Admin</option>
@@ -567,7 +1045,7 @@ export function PlanungsCheckView({
                         </button>
                       ) : (
                         <span className="text-xs text-stone-500 dark:text-slate-400">
-                          Sobald alles sitzt, einfach abhaken und zur nächsten springen.
+                          Sobald du dich sicher fühlst: abhaken &amp; direkt zur nächsten Lektion.
                         </span>
                       )}
 
@@ -577,7 +1055,7 @@ export function PlanungsCheckView({
                         className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white transition hover:bg-emerald-800 active:scale-95"
                       >
                         <Check className="h-4 w-4" />
-                        Durchdacht & zur nächsten Lektion
+                        Ready zum Unterrichten ✅ &amp; weiter
                       </button>
                     </div>
                   </section>
@@ -588,6 +1066,7 @@ export function PlanungsCheckView({
                 Keine Lektionen gefunden.
               </div>
             )}
+          </div>
           </div>
         </div>
       ) : (

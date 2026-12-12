@@ -1,16 +1,28 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
   ClipboardCheck,
+  Copy,
   Plus,
+  Trash2,
   UserCheck,
   UserX,
 } from 'lucide-react';
-import type { CockpitState, PendingCategory, SubjectId } from '../../types/cockpit';
+import { SUBJECT_LIST } from '../../data/constants';
+import type {
+  CockpitState,
+  ExamItem,
+  PendingCategory,
+  SubjectId,
+} from '../../types/cockpit';
 import { evaluateExamStoffGarantie } from '../../services/automations/automationEngine';
-import { diffDays, formatSwissDate } from '../../utils/swissDate';
+import {
+  buildSabinaExamAndTopicMessage,
+  evaluateTeachingReadiness,
+} from '../../services/planning/readinessEngine';
+import { diffDays, formatSwissDate, getIsoWeekNumber } from '../../utils/swissDate';
 import { SubjectBadge } from '../common/SubjectBadge';
 
 export function ExamsView({
@@ -20,6 +32,9 @@ export function ExamsView({
   onAddOrUpdateMakeup,
   onRemoveMakeup,
   onAddPendingTask,
+  onAddExam,
+  onUpdateExam,
+  onDeleteExam,
   onShowToast,
 }: {
   state: CockpitState;
@@ -40,6 +55,28 @@ export function ExamsView({
     subject?: SubjectId;
     notes?: string;
   }) => void;
+  onAddExam?: (
+    exam: Omit<ExamItem, 'id' | 'milestones' | 'absences' | 'signatures'>
+  ) => void;
+  onUpdateExam?: (
+    examId: string,
+    patch: Partial<
+      Pick<
+        ExamItem,
+        | 'title'
+        | 'date'
+        | 'weekNumber'
+        | 'subject'
+        | 'kind'
+        | 'weight'
+        | 'durationLabel'
+        | 'specialCheckNote'
+        | 'dateStatus'
+        | 'reportedToPartner'
+      >
+    >
+  ) => void;
+  onDeleteExam?: (examId: string) => void;
   onShowToast: (msg: string) => void;
 }) {
   const [expandedSignatures, setExpandedSignatures] = useState<Record<string, boolean>>({
@@ -47,6 +84,18 @@ export function ExamsView({
   });
   const [onlyMissingSignatures, setOnlyMissingSignatures] = useState(false);
   const [makeupSelection, setMakeupSelection] = useState<Record<string, string>>({});
+
+  // Neue Prüfung anlegen
+  const [showNewForm, setShowNewForm] = useState(false);
+  const [newTitle, setNewTitle] = useState('');
+  const [newSubject, setNewSubject] = useState<SubjectId>('deutsch');
+  const [newKind, setNewKind] = useState<ExamItem['kind']>('lzk');
+  const [newWeight, setNewWeight] = useState<0.5 | 1.0>(1.0);
+  const [newDate, setNewDate] = useState(state.meta.activeDemoDate);
+  const [newDateStatus, setNewDateStatus] = useState<'confirmed' | 'tentative'>('tentative');
+  const [newNote, setNewNote] = useState('');
+
+  const readiness = useMemo(() => evaluateTeachingReadiness(state), [state]);
 
   const sortedExams = [...state.exams].sort((a, b) => a.date.localeCompare(b.date));
   const activeDate = state.meta.activeDemoDate;
@@ -70,16 +119,233 @@ export function ExamsView({
     onShowToast(`Nachfass-Pendenz für ${missing.length} fehlende Unterschrift(en) angelegt.`);
   };
 
+  const handleCreateExam = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTitle.trim() || !onAddExam) return;
+    onAddExam({
+      title: newTitle.trim(),
+      subject: newSubject,
+      date: newDate,
+      weekNumber: getIsoWeekNumber(newDate),
+      kind: newKind,
+      weight: newWeight,
+      lp21Codes: [],
+      durationLabel: newKind === 'vokabulartest' ? '15 Min.' : '30 Min.',
+      requiredLessonIds: [],
+      specialCheckNote: newNote.trim() || undefined,
+      dateStatus: newDateStatus,
+      reportedToPartner: false,
+    });
+    setNewTitle('');
+    setNewNote('');
+    setShowNewForm(false);
+  };
+
+  const handleCopySabinaOverview = async () => {
+    const msg = buildSabinaExamAndTopicMessage(state);
+    try {
+      await navigator.clipboard.writeText(msg);
+      onShowToast(
+        `Prüfungs- & Themen-Übersicht für ${state.meta.teacherPartner} kopiert!`
+      );
+    } catch {
+      onShowToast('Übersicht bereit — bitte im Sabina-Hub prüfen.');
+    }
+  };
+
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="font-display text-xl font-bold text-ink dark:text-white">
-          Prüfungs-Vorlauf-Radar, Nachhol-Tracker & Unterschriften
-        </h1>
-        <p className="text-xs text-stone-500 dark:text-slate-400">
-          Alle Prüfungen, LZKs, Vokabulartests (0.5×) und Produktbeurteilungen mit 6-Schritte-Meilensteinen, Stoff-Garantie & 21-SuS-Rücklauf.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="font-display text-xl font-bold text-ink dark:text-white">
+            Prüfungs-Vorlauf-Radar, Termin-Klarheit &amp; Unterschriften
+          </h1>
+          <p className="text-xs text-stone-500 dark:text-slate-400">
+            Alle 4 Fächer im Blick: Termine auf «Definitiv» setzen, an {state.meta.teacherPartner} melden &amp; 6-Schritte-Meilensteine verfolgen.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={handleCopySabinaOverview}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-900 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200"
+          >
+            <Copy className="h-3.5 w-3.5" />
+            Übersicht für Sabina kopieren
+          </button>
+          {onAddExam && (
+            <button
+              type="button"
+              onClick={() => setShowNewForm((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-stone-800 dark:bg-amber-500 dark:text-stone-950"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Neue Prüfung planen
+            </button>
+          )}
+        </div>
       </div>
+
+      {/* 4-Fach Prüfungs-Ampel */}
+      <section className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+        {SUBJECT_LIST.map((subj) => {
+          const cov = readiness.examReadiness.subjectCoverage[subj.id];
+          const cls =
+            cov.status === 'ok'
+              ? 'border-emerald-200 bg-emerald-50/75 dark:border-emerald-800/60 dark:bg-emerald-950/25'
+              : cov.status === 'tentative'
+                ? 'border-amber-300 bg-amber-50/80 dark:border-amber-800/60 dark:bg-amber-950/30'
+                : 'border-red-300 bg-red-50/80 dark:border-red-800/60 dark:bg-red-950/30';
+          return (
+            <div key={subj.id} className={`rounded-xl border p-3 text-xs ${cls}`}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-ink dark:text-white">{subj.name}</span>
+                <span>
+                  {cov.status === 'ok'
+                    ? '✅ Klar'
+                    : cov.status === 'tentative'
+                      ? '🟠 Ungefähr'
+                      : '🔴 Offen'}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-stone-700 dark:text-slate-300">
+                {cov.upcomingCount === 0
+                  ? 'Noch kein kommender Test festgelegt.'
+                  : `${cov.confirmedCount} definitiv · ${cov.tentativeCount} ungefähr`}
+              </p>
+              {cov.unreportedCount > 0 && (
+                <p className="mt-0.5 text-[11px] font-semibold text-sky-800 dark:text-sky-300">
+                  {cov.unreportedCount}× noch an Sabina melden
+                </p>
+              )}
+            </div>
+          );
+        })}
+      </section>
+
+      {/* Formular: Neue Prüfung planen */}
+      {showNewForm && onAddExam && (
+        <form
+          onSubmit={handleCreateExam}
+          className="paper-card space-y-3 rounded-xl border border-stone-300 p-4 text-xs dark:border-slate-700"
+        >
+          <p className="font-display text-sm font-bold text-ink dark:text-white">
+            Neuen Test / LZK / Produktbeurteilung festlegen
+          </p>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="sm:col-span-2">
+              <label className="mb-1 block font-semibold text-stone-600 dark:text-slate-300">
+                Titel / Thema der Prüfung
+              </label>
+              <input
+                type="text"
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                placeholder="z. B. Deutsch · Wortarten-LZK 2 oder NMG · Stoffe-Check"
+                className="w-full rounded-lg border border-stone-200 bg-paper px-3 py-1.5 text-xs text-ink dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-stone-600 dark:text-slate-300">
+                Fach
+              </label>
+              <select
+                value={newSubject}
+                onChange={(e) => setNewSubject(e.target.value as SubjectId)}
+                className="w-full rounded-lg border border-stone-200 bg-paper px-2.5 py-1.5 text-xs text-ink dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+              >
+                {SUBJECT_LIST.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-stone-600 dark:text-slate-300">
+                Datum
+              </label>
+              <input
+                type="date"
+                value={newDate}
+                onChange={(e) => setNewDate(e.target.value)}
+                className="w-full rounded-lg border border-stone-200 bg-paper px-2.5 py-1.5 font-mono text-xs text-ink dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-stone-600 dark:text-slate-300">
+                Termin-Status
+              </label>
+              <select
+                value={newDateStatus}
+                onChange={(e) =>
+                  setNewDateStatus(e.target.value as 'confirmed' | 'tentative')
+                }
+                className="w-full rounded-lg border border-stone-200 bg-paper px-2.5 py-1.5 text-xs text-ink dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+              >
+                <option value="tentative">Ungefähr (noch prüfen)</option>
+                <option value="confirmed">Definitiv ✅</option>
+              </select>
+            </div>
+            <div className="flex gap-2">
+              <div className="flex-1">
+                <label className="mb-1 block font-semibold text-stone-600 dark:text-slate-300">
+                  Art
+                </label>
+                <select
+                  value={newKind}
+                  onChange={(e) => setNewKind(e.target.value as ExamItem['kind'])}
+                  className="w-full rounded-lg border border-stone-200 bg-paper px-2 py-1.5 text-xs text-ink dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                >
+                  <option value="lzk">LZK</option>
+                  <option value="vokabulartest">Vokabulartest</option>
+                  <option value="evaluation">Evaluation</option>
+                  <option value="produkt">Produkt / Projekt</option>
+                </select>
+              </div>
+              <div className="w-24">
+                <label className="mb-1 block font-semibold text-stone-600 dark:text-slate-300">
+                  Gewicht
+                </label>
+                <select
+                  value={newWeight}
+                  onChange={(e) => setNewWeight(Number(e.target.value) as 0.5 | 1.0)}
+                  className="w-full rounded-lg border border-stone-200 bg-paper px-2 py-1.5 text-xs text-ink dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                >
+                  <option value={1.0}>1.0×</option>
+                  <option value={0.5}>0.5×</option>
+                </select>
+              </div>
+            </div>
+            <div className="sm:col-span-3">
+              <input
+                type="text"
+                value={newNote}
+                onChange={(e) => setNewNote(e.target.value)}
+                placeholder="Hinweis (z. B. Lernzielblatt-Themen, Material, Spezialcheck...)"
+                className="w-full rounded-lg border border-stone-200 bg-paper px-3 py-1.5 text-xs text-ink dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowNewForm(false)}
+              className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 font-semibold text-stone-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              Abbrechen
+            </button>
+            <button
+              type="submit"
+              disabled={!newTitle.trim()}
+              className="rounded-lg bg-stone-900 px-3.5 py-1.5 font-semibold text-white disabled:opacity-40 dark:bg-amber-500 dark:text-stone-950"
+            >
+              Prüfung speichern
+            </button>
+          </div>
+        </form>
+      )}
 
       <div className="space-y-4">
         {sortedExams.map((exam) => {
@@ -131,6 +397,73 @@ export function ExamsView({
                     <p className="text-xs text-stone-500 dark:text-slate-400">
                       Hinweis: {exam.specialCheckNote}
                     </p>
+                  )}
+                  {onUpdateExam && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <input
+                        type="date"
+                        aria-label={`Datum für ${exam.title}`}
+                        value={exam.date}
+                        onChange={(e) => {
+                          if (!e.target.value) return;
+                          onUpdateExam(exam.id, {
+                            date: e.target.value,
+                            weekNumber: getIsoWeekNumber(e.target.value),
+                          });
+                        }}
+                        className="rounded border border-stone-200 bg-paper px-2 py-0.5 font-mono text-[11px] text-ink dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateExam(exam.id, {
+                            dateStatus:
+                              exam.dateStatus === 'tentative' ||
+                              exam.dateStatus === 'unscheduled'
+                                ? 'confirmed'
+                                : 'tentative',
+                          })
+                        }
+                        className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold transition ${
+                          exam.dateStatus === 'tentative' ||
+                          exam.dateStatus === 'unscheduled'
+                            ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200'
+                            : 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200'
+                        }`}
+                      >
+                        {exam.dateStatus === 'tentative' ||
+                        exam.dateStatus === 'unscheduled'
+                          ? '🟠 Datum ungefähr — auf Definitiv setzen'
+                          : '✅ Datum definitiv'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateExam(exam.id, {
+                            reportedToPartner: exam.reportedToPartner === false,
+                          })
+                        }
+                        className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold transition ${
+                          exam.reportedToPartner === false
+                            ? 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-200'
+                            : 'border-stone-200 bg-paper text-stone-700 hover:bg-stone-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {exam.reportedToPartner === false
+                          ? `📩 Noch an ${state.meta.teacherPartner.split(' ')[0]} melden`
+                          : `✅ An ${state.meta.teacherPartner.split(' ')[0]} gemeldet`}
+                      </button>
+                      {onDeleteExam && exam.id.startsWith('exam-17') && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteExam(exam.id)}
+                          aria-label="Prüfung löschen"
+                          className="rounded p-1 text-stone-400 hover:text-red-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
 

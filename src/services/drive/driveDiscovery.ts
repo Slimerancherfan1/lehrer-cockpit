@@ -1,5 +1,9 @@
 import { DRIVE_NAMING_CONVENTIONS } from '../../data/constants';
-import type { DriveFileRecord } from '../../types/cockpit';
+import type {
+  DiscoveredFeinplanungDoc,
+  DriveFileRecord,
+  SubjectId,
+} from '../../types/cockpit';
 
 interface DriveItem {
   id: string;
@@ -42,8 +46,59 @@ function findByHints(items: DriveItem[], hints: string[]): DriveItem | undefined
 export interface DiscoveryResult {
   fileRegistry: Partial<Record<DriveFileRecord['key'], DriveFileRecord>>;
   folderLinks: Record<string, string>;
+  feinplanungDocs: DiscoveredFeinplanungDoc[];
   planungFolderId?: string;
   wochenblattFolderId?: string;
+}
+
+const FOLDER_MIME = 'application/vnd.google-apps.folder';
+const DOC_OR_PDF_MIMES = new Set([
+  'application/vnd.google-apps.document',
+  'application/pdf',
+]);
+
+async function collectFeinplanungDocsFromFolder(params: {
+  folderId: string;
+  folderName: string;
+  subject?: SubjectId;
+  accessToken: string;
+  target: DiscoveredFeinplanungDoc[];
+  seenIds: Set<string>;
+  depth?: number;
+}): Promise<void> {
+  const { folderId, folderName, subject, accessToken, target, seenIds, depth = 0 } = params;
+  try {
+    const items = await listFolderChildren(folderId, accessToken);
+    for (const item of items) {
+      if (DOC_OR_PDF_MIMES.has(item.mimeType) && !seenIds.has(item.id)) {
+        seenIds.add(item.id);
+        target.push({
+          fileId: item.id,
+          name: item.name,
+          subject,
+          webViewLink: item.webViewLink,
+          modifiedTime: item.modifiedTime,
+          folderName,
+        });
+      } else if (
+        item.mimeType === FOLDER_MIME &&
+        depth < 1 &&
+        /feinplanung|wochenplanung|kw|planung|lektion|unterricht/i.test(item.name)
+      ) {
+        await collectFeinplanungDocsFromFolder({
+          folderId: item.id,
+          folderName: `${folderName}/${item.name}`,
+          subject,
+          accessToken,
+          target,
+          seenIds,
+          depth: depth + 1,
+        });
+      }
+    }
+  } catch {
+    // Fehlertolerant: fehlende Rechte oder leere Fachordner blockieren das Discovery nicht
+  }
 }
 
 /**
@@ -67,6 +122,8 @@ export async function discoverDriveWorkspace(
   }
 
   const registry: Partial<Record<DriveFileRecord['key'], DriveFileRecord>> = {};
+  const feinplanungDocs: DiscoveredFeinplanungDoc[] = [];
+  const seenFeinIds = new Set<string>();
   const planungFolder = findByHints(rootItems, DRIVE_NAMING_CONVENTIONS.planungFolderHints);
   let wochenblattFolderId: string | undefined;
 
@@ -138,9 +195,16 @@ export async function discoverDriveWorkspace(
       };
     }
 
-    // Aktuelles Wochenblatt
+    // Aktuelles Wochenblatt & Wochenplanung-Docs
     const wochenPlanungFolder = findByHints(planungItems, ['03_Wochenplanung']);
     if (wochenPlanungFolder) {
+      await collectFeinplanungDocsFromFolder({
+        folderId: wochenPlanungFolder.id,
+        folderName: wochenPlanungFolder.name,
+        accessToken,
+        target: feinplanungDocs,
+        seenIds: seenFeinIds,
+      });
       const wpSub = await listFolderChildren(wochenPlanungFolder.id, accessToken);
       const aktWbFolder = findByHints(wpSub, ['01_Aktuelles_Wochenblatt']);
       if (aktWbFolder) {
@@ -182,9 +246,31 @@ export async function discoverDriveWorkspace(
     }
   }
 
+  // Fachordner nach Feinplanungen / Wochenplanungs-Docs scannen
+  const subjectFolderHints: Array<{ subject: SubjectId; hints: string[] }> = [
+    { subject: 'deutsch', hints: ['10_DEUTSCH', 'Deutsch'] },
+    { subject: 'franzoesisch', hints: ['20_FRANZOESISCH', 'Französisch', 'Franzoesisch'] },
+    { subject: 'nmg', hints: ['30_NMG', 'NMG'] },
+    { subject: 'mi', hints: ['40_MEDIEN', '40_MI', 'Medien'] },
+  ];
+  for (const sf of subjectFolderHints) {
+    const folder = findByHints(rootItems, sf.hints);
+    if (folder) {
+      await collectFeinplanungDocsFromFolder({
+        folderId: folder.id,
+        folderName: folder.name,
+        subject: sf.subject,
+        accessToken,
+        target: feinplanungDocs,
+        seenIds: seenFeinIds,
+      });
+    }
+  }
+
   return {
     fileRegistry: registry,
     folderLinks,
+    feinplanungDocs,
     planungFolderId: planungFolder?.id,
     wochenblattFolderId,
   };

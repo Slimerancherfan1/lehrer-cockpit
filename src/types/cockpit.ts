@@ -9,7 +9,8 @@ export type PendingCategory =
   | 'material'
   | 'korrigieren'
   | 'sabina'
-  | 'eltern_admin';
+  | 'eltern_admin'
+  | 'planung';
 
 export type AutomationRuleId =
   | 'debrief_sync'
@@ -64,6 +65,7 @@ export interface CockpitMeta {
   soundEnabled: boolean;
   showNathin: boolean;
   simulateOffline: boolean;
+  readinessPackVersion?: number;
   lastUpdated: string;
 }
 
@@ -93,6 +95,9 @@ export interface LessonReviewChecklist {
   contentChecked: boolean;
   materialsChecked: boolean;
   differentiationChecked: boolean;
+  teacherScriptChecked?: boolean;
+  homeworkChecked?: boolean;
+  subjectSpecificChecked?: boolean;
 }
 
 export interface LessonReviewState {
@@ -143,6 +148,9 @@ export interface LessonSlot {
   feinplanungDetails?: string;
   feinplanungDocId?: string;
   feinplanungDriveSyncedAt?: string;
+  teacherScript?: string;
+  homeworkAssignment?: string;
+  subjectPrepNote?: string;
   review?: LessonReviewState;
 }
 
@@ -250,6 +258,8 @@ export interface ExamItem {
   holschuldLink?: string;
   examFileLink?: string;
   specialCheckNote?: string;
+  dateStatus?: 'confirmed' | 'tentative' | 'unscheduled';
+  reportedToPartner?: boolean;
   milestones: ExamMilestone[]; // 6-Schritte-Leiste
   absences: ExamMakeupEntry[];
   signatures: Record<string, boolean>; // studentId -> Unterschrift zurück
@@ -626,6 +636,15 @@ export interface SyncState {
   fileRegistry: Partial<Record<DriveFileRecord['key'], DriveFileRecord>>;
 }
 
+export interface DiscoveredFeinplanungDoc {
+  fileId: string;
+  name: string;
+  subject?: SubjectId;
+  webViewLink?: string;
+  modifiedTime?: string;
+  folderName: string;
+}
+
 export interface CockpitState {
   version: number;
   meta: CockpitMeta;
@@ -650,4 +669,5 @@ export interface CockpitState {
   customRules: CustomAutomationRule[];
   ruleSettings: RuleSettings;
   undoHistory: UndoSnapshot[];
+  weeklyGaFollowUps?: Record<number, Record<string, string>>;
 }

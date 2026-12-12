@@ -36,6 +36,7 @@ export function App() {
     isSyncing,
     driveFolderLinks,
     driveExternalUpdates,
+    discoveredFeinplanungDocs,
     guideFocusTarget,
     selectedLiveLessonId,
     planungSubTab,
@@ -110,6 +111,8 @@ export function App() {
                 store.setPlanungSubTab(sub);
                 store.setActiveTab('planung');
               }}
+              onOpenLessonInPlanningCheck={store.openLessonInPlanningCheck}
+              onEnsureWeekAndGenerateLessons={store.ensureWeekAndGenerateLessons}
               onApproveProposal={store.approveProposal}
               onDismissProposal={store.dismissProposal}
               onTriggerWeekClose={store.triggerWeekClose}
@@ -151,14 +154,18 @@ export function App() {
               state={state}
               activeSubTab={planungSubTab}
               focusTarget={guideFocusTarget}
+              discoveredFeinplanungDocs={discoveredFeinplanungDocs}
               onChangeSubTab={store.setPlanungSubTab}
               onUpdateLessonReview={store.updateLessonReview}
+              onUpdateLessonFeinplanung={store.updateLessonFeinplanung}
               onOpenInLiveMode={store.openLessonInLiveMode}
               onAddPendingTask={store.addPendingTask}
               onAddPrintJob={store.addPrintJob}
               onUpdateSchoolWeek={store.updateSchoolWeek}
               onGenerateMissingLessons={store.generateMissingLessonsForWeek}
               onAddUpcomingWeek={store.addUpcomingSchoolWeek}
+              onEnsureWeekAndGenerateLessons={store.ensureWeekAndGenerateLessons}
+              onImportFromDriveDoc={store.importFeinplanungFromDriveDoc}
               onNavigate={store.setActiveTab}
               onShowToast={store.showToast}
             />
@@ -175,6 +182,8 @@ export function App() {
               onAddTask={store.addPendingTask}
               onDeleteTask={store.deletePendingTask}
               onNavigate={store.setActiveTab}
+              onOpenLessonInPlanning={store.openLessonInPlanningCheck}
+              onEnsureWeekAndGenerateLessons={store.ensureWeekAndGenerateLessons}
             />
           )}
 
@@ -227,6 +236,9 @@ export function App() {
               onAddOrUpdateMakeup={store.addOrUpdateExamMakeup}
               onRemoveMakeup={store.removeExamMakeup}
               onAddPendingTask={store.addPendingTask}
+              onAddExam={store.addExam}
+              onUpdateExam={store.updateExam}
+              onDeleteExam={store.deleteExam}
               onShowToast={store.showToast}
             />
           )}
@@ -259,8 +271,11 @@ export function App() {
             <FridayCheckView
               state={state}
               onSetMark={store.setWeeklyCheckMark}
+              onSetGaFollowUp={store.setWeeklyGaFollowUp}
               onMarkAllOk={store.markAllRemainingOk}
+              onAddPendingTask={store.addPendingTask}
               onOpenStudentEditor={store.openStudentEditorInSettings}
+              onShowToast={store.showToast}
             />
           )}
 

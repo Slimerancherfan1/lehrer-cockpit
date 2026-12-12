@@ -65,4 +65,18 @@ describe('buildNathinGuideQueue', () => {
     const cleanQueue = buildNathinGuideQueue(state);
     expect(cleanQueue).toEqual([]);
   });
+
+  it('warnt kritisch, wenn am kommenden Montag (nächste Woche) noch keine Feinplanungen erfasst sind', () => {
+    const state = createDemoState();
+    state.meta.activeDemoDate = '2026-12-12';
+    state.meta.currentWeekNumber = 50;
+
+    const queue = buildNathinGuideQueue(state);
+    const nextMondayAlert = queue.find(
+      (a) => a.category === 'feinplanung_review' && a.priority === 'critical'
+    );
+    expect(nextMondayAlert).toBeDefined();
+    expect(nextMondayAlert?.message).toContain('Montag');
+    expect(nextMondayAlert?.message).toContain('KW 51');
+  });
 });

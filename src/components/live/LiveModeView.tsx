@@ -20,7 +20,7 @@ import {
   Timer,
 } from 'lucide-react';
 import { STILLE_START_BANK, ZERO_PREP_GAMES } from '../../data/classroomBanks';
-import { SUBJECT_LIST, SUBJECTS } from '../../data/constants';
+import { SUBJECT_LIST, SUBJECTS, SUBJECT_READINESS_PROMPTS } from '../../data/constants';
 import type {
   CockpitState,
   FourTaktPlan,
@@ -77,6 +77,9 @@ export function LiveModeView({
         | 'carryOverNote'
         | 'feinplanungDetails'
         | 'feinplanungDocId'
+        | 'teacherScript'
+        | 'homeworkAssignment'
+        | 'subjectPrepNote'
       >
     >
   ) => void;
@@ -123,6 +126,9 @@ export function LiveModeView({
   const [draftNotes, setDraftNotes] = useState('');
   const [draftCarryOver, setDraftCarryOver] = useState('');
   const [draftFeinDetails, setDraftFeinDetails] = useState('');
+  const [draftTeacherScript, setDraftTeacherScript] = useState('');
+  const [draftHomework, setDraftHomework] = useState('');
+  const [draftSubjectPrep, setDraftSubjectPrep] = useState('');
   const [draftDocId, setDraftDocId] = useState('');
   const [quickTodo, setQuickTodo] = useState('');
 
@@ -161,6 +167,9 @@ export function LiveModeView({
     setDraftNotes(activeLesson.notes);
     setDraftCarryOver(activeLesson.carryOverNote || '');
     setDraftFeinDetails(activeLesson.feinplanungDetails || '');
+    setDraftTeacherScript(activeLesson.teacherScript || '');
+    setDraftHomework(activeLesson.homeworkAssignment || '');
+    setDraftSubjectPrep(activeLesson.subjectPrepNote || '');
     setDraftDocId(
       activeLesson.feinplanungDocId ||
         activeLesson.links.find((l) => l.kind === 'feinplanung')?.driveFileId ||
@@ -236,6 +245,9 @@ export function LiveModeView({
     notes: draftNotes,
     carryOverNote: draftCarryOver.trim() || undefined,
     feinplanungDetails: draftFeinDetails,
+    teacherScript: draftTeacherScript.trim() || undefined,
+    homeworkAssignment: draftHomework.trim() || undefined,
+    subjectPrepNote: draftSubjectPrep.trim() || undefined,
     feinplanungDocId: draftDocId.trim() || undefined,
   });
 
@@ -512,6 +524,21 @@ export function LiveModeView({
                       Noch keine zusätzlichen Detailnotizen eingetragen — klicke auf «Live bearbeiten», um eigene Ideen, Zeiten oder Drive-Inhalte hier einzutragen.
                     </p>
                   )}
+                  {activeLesson.teacherScript && (
+                    <p className="mt-2 border-t border-stone-200 pt-2 text-ink dark:border-slate-800 dark:text-slate-200">
+                      <strong>Was sage ich den SuS?</strong> {activeLesson.teacherScript}
+                    </p>
+                  )}
+                  {activeLesson.homeworkAssignment && (
+                    <p className="mt-1 text-ink dark:text-slate-200">
+                      <strong>HA / GA-Sicherung:</strong> {activeLesson.homeworkAssignment}
+                    </p>
+                  )}
+                  {activeLesson.subjectPrepNote && (
+                    <p className="mt-1 text-sky-900 dark:text-sky-300">
+                      <strong>Fach-Hinweis:</strong> {activeLesson.subjectPrepNote}
+                    </p>
+                  )}
                   {activeLesson.notes && (
                     <p className="mt-2 border-t border-stone-200 pt-2 text-stone-700 dark:border-slate-800 dark:text-slate-300">
                       <strong>Unterrichts-Notiz:</strong> {activeLesson.notes}
@@ -728,6 +755,45 @@ export function LiveModeView({
                     value={draftReservations}
                     onChange={(e) => setDraftReservations(e.target.value)}
                     className="w-full rounded-lg border border-stone-200 bg-paper p-2 text-xs text-ink dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600 dark:text-slate-300">
+                    Was sage ich den Kindern? (Einstieg / Auftrag)
+                  </label>
+                  <input
+                    type="text"
+                    value={draftTeacherScript}
+                    onChange={(e) => setDraftTeacherScript(e.target.value)}
+                    placeholder="Kurze Ansage / Übergang..."
+                    className="w-full rounded-lg border border-stone-200 bg-paper px-2.5 py-1.5 text-xs text-ink dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600 dark:text-slate-300">
+                    Hausaufgaben / GA-Nachhol-HA
+                  </label>
+                  <input
+                    type="text"
+                    value={draftHomework}
+                    onChange={(e) => setDraftHomework(e.target.value)}
+                    placeholder="z. B. ● GA fertig bis Mo..."
+                    className="w-full rounded-lg border border-stone-200 bg-paper px-2.5 py-1.5 text-xs text-ink dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600 dark:text-slate-300">
+                    {SUBJECT_READINESS_PROMPTS[activeLesson.subject].noteLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={draftSubjectPrep}
+                    onChange={(e) => setDraftSubjectPrep(e.target.value)}
+                    placeholder={SUBJECT_READINESS_PROMPTS[activeLesson.subject].notePlaceholder}
+                    className="w-full rounded-lg border border-stone-200 bg-paper px-2.5 py-1.5 text-xs text-ink dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                   />
                 </div>
               </div>

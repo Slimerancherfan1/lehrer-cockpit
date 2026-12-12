@@ -75,6 +75,37 @@ export const PENDING_CATEGORIES: Record<
   korrigieren: { label: 'Korrigieren', shortLabel: 'Korrigieren' },
   sabina: { label: 'Stellenpartnerin (Sabina)', shortLabel: 'Sabina' },
   eltern_admin: { label: 'Eltern / Admin', shortLabel: 'Eltern/Admin' },
+  planung: { label: 'Planung & Unterricht', shortLabel: 'Planung' },
+};
+
+export const SUBJECT_READINESS_PROMPTS: Record<
+  SubjectId,
+  { checkLabel: string; noteLabel: string; notePlaceholder: string }
+> = {
+  franzoesisch: {
+    checkLabel:
+      'Französisch-Check: Aussprache aller Wörter/Sätze/Zahlen & c/ç sicher? Audio-Tracks & Wörterbücher bereit?',
+    noteLabel: 'Aussprache- & Sprachhinweise (Französisch)',
+    notePlaceholder: 'z. B. schwierige Wörter laut vorgeübt, Liaison, Audio-Track Nr. ...',
+  },
+  deutsch: {
+    checkLabel:
+      'Deutsch-Check: Beispielsätze, Grammatikproben (Artikel/Zeit/Steigerung) & AH-Lösungen am Lösungstisch klar?',
+    noteLabel: 'Erklär- & Proben-Hinweise (Deutsch)',
+    notePlaceholder: 'z. B. Fangwörter-Beispiele an der Tafel, AH-Lösung S. ...',
+  },
+  nmg: {
+    checkLabel:
+      'NMG-Check: Thema/Experiment durchgespielt, Material getestet & Folgethema mit Sabina abgestimmt?',
+    noteLabel: 'Experiment- & Themenhinweise (NMG)',
+    notePlaceholder: 'z. B. Sicherheits-/Ablaufhinweis, Folgethema nach aktuellem Block...',
+  },
+  mi: {
+    checkLabel:
+      'M&I-Check: iPads/Laptops, Logins, Links/Roadmap getestet & Halbklasse A / B exakt auf gleichem Stand?',
+    noteLabel: 'Technik- & Halbklassen-Hinweis (M&I)',
+    notePlaceholder: 'z. B. WLAN/iPad-Wagen, TypingClub-Stand HK A vs. HK B...',
+  },
 };
 
 export const TIMETABLE_TEMPLATE = {

@@ -1,11 +1,19 @@
-import { SUBJECTS, TIMETABLE_TEMPLATE } from '../../data/constants';
+import { SUBJECTS, SUBJECT_READINESS_PROMPTS, TIMETABLE_TEMPLATE } from '../../data/constants';
 import type {
   CockpitState,
   LessonReviewState,
   LessonSlot,
   SchoolWeek,
 } from '../../types/cockpit';
-import { diffDays, formatSwissDate, getNextSchoolDay } from '../../utils/swissDate';
+import {
+  addDaysIso,
+  createSchoolWeekForDate,
+  diffDays,
+  formatSwissDate,
+  getMondayOfIsoWeek,
+  getNextSchoolDay,
+  isBielHolidayWeek,
+} from '../../utils/swissDate';
 import { evaluateExamStoffGarantie } from '../automations/automationEngine';
 
 export interface GrobplanungIssue {
@@ -61,6 +69,9 @@ export function getDefaultLessonReview(): LessonReviewState {
       contentChecked: false,
       materialsChecked: false,
       differentiationChecked: false,
+      teacherScriptChecked: false,
+      homeworkChecked: false,
+      subjectSpecificChecked: false,
     },
   };
 }
@@ -69,11 +80,140 @@ export function isLessonReviewed(lesson: LessonSlot): boolean {
   return Boolean(lesson.review?.reviewed);
 }
 
-export function analyzeLessonFeinplanungHints(
+export interface LessonReadinessSummary {
+  checkedCount: number;
+  totalCount: number;
+  status: 'ready' | 'in_progress' | 'not_started';
+}
+
+export function getLessonReadinessSummary(lesson: LessonSlot): LessonReadinessSummary {
+  const totalCount = 6;
+  const cl = lesson.review?.checklist;
+  if (lesson.review?.reviewed) {
+    const rawCount = cl
+      ? [
+          cl.contentChecked,
+          cl.teacherScriptChecked ?? true,
+          cl.materialsChecked,
+          cl.differentiationChecked,
+          cl.homeworkChecked ?? true,
+          cl.subjectSpecificChecked ?? true,
+        ].filter(Boolean).length
+      : totalCount;
+    return {
+      checkedCount: Math.max(rawCount, 3),
+      totalCount,
+      status: 'ready',
+    };
+  }
+  if (!cl) {
+    return { checkedCount: 0, totalCount, status: 'not_started' };
+  }
+  const checkedCount = [
+    cl.contentChecked,
+    Boolean(cl.teacherScriptChecked),
+    cl.materialsChecked,
+    cl.differentiationChecked,
+    Boolean(cl.homeworkChecked),
+    Boolean(cl.subjectSpecificChecked),
+  ].filter(Boolean).length;
+
+  return {
+    checkedCount,
+    totalCount,
+    status: checkedCount > 0 ? 'in_progress' : 'not_started',
+  };
+}
+
+export function syncWeekStatusesForDate(
+  weeks: SchoolWeek[],
+  activeDate: string
+): SchoolWeek[] {
+  const activeMonday = getMondayOfIsoWeek(activeDate);
+  return weeks.map((w) => {
+    let status: SchoolWeek['status'];
+    if (w.endDate < activeMonday) {
+      status = 'archived';
+    } else if (w.startDate <= activeDate && addDaysIso(w.endDate, 2) >= activeDate) {
+      status = 'current';
+    } else if (w.startDate > activeDate) {
+      status = 'upcoming';
+    } else {
+      status = 'archived';
+    }
+    return w.status === status ? w : { ...w, status };
+  });
+}
+
+export function isHolidayOrBreakWeek(week: Pick<SchoolWeek, 'startDate' | 'specialNote'>): boolean {
+  if (isBielHolidayWeek(week.startDate)) return true;
+  if (week.specialNote && /ferien|schulfrei|bilingual|ausfall/i.test(week.specialNote)) {
+    return /ferien|schulfrei/i.test(week.specialNote);
+  }
+  return false;
+}
+
+export function getPlanningHorizonWeeks(state: CockpitState): {
+  horizonWeeks: SchoolWeek[];
+  missingHorizonWeeks: SchoolWeek[];
+  nextSchoolDayWeek: number;
+} {
+  const nextDay = getNextSchoolDay(state.meta.activeDemoDate);
+  const firstMonday = getMondayOfIsoWeek(nextDay.date);
+  const horizonWeeks: SchoolWeek[] = [];
+  const missingHorizonWeeks: SchoolWeek[] = [];
+
+  let cursorMonday = firstMonday;
+  let scanned = 0;
+  while (horizonWeeks.length < 2 && scanned < 8) {
+    scanned += 1;
+    const existing = state.weeks.find((w) => w.startDate === cursorMonday);
+    const candidate =
+      existing ||
+      createSchoolWeekForDate(
+        cursorMonday,
+        cursorMonday <= state.meta.activeDemoDate ? 'current' : 'upcoming'
+      );
+
+    if (!isHolidayOrBreakWeek(candidate)) {
+      horizonWeeks.push(candidate);
+      if (!existing) {
+        missingHorizonWeeks.push(candidate);
+      }
+    }
+    cursorMonday = addDaysIso(cursorMonday, 7);
+  }
+
+  return {
+    horizonWeeks,
+    missingHorizonWeeks,
+    nextSchoolDayWeek: nextDay.weekNumber,
+  };
+}
+
+export interface LessonProblem {
+  id: string;
+  severity: 'blocker' | 'warning' | 'hint';
+  message: string;
+  fixAction?: 'quick_edit' | 'add_print' | 'add_reservation' | 'add_pending' | 'sync_mi';
+  fixLabel?: string;
+}
+
+export function analyzeLessonFeinplanungProblems(
   lesson: LessonSlot,
   state: CockpitState
-): string[] {
-  const hints: string[] = [];
+): LessonProblem[] {
+  const problems: LessonProblem[] = [];
+
+  if (/\b(noch planen|festlegen)\b/i.test(`${lesson.title} ${lesson.gaTask}`)) {
+    problems.push({
+      id: 'placeholder-lesson',
+      severity: 'blocker',
+      message: 'Platzhalter-Feinplanung: Thema und Kernauftrag (● GA) sind noch nicht konkretisiert.',
+      fixAction: 'quick_edit',
+      fixLabel: 'Jetzt konkretisieren',
+    });
+  }
 
   if (
     !lesson.fourTakt.stilleStart.trim() ||
@@ -81,15 +221,51 @@ export function analyzeLessonFeinplanungHints(
     !lesson.fourTakt.selbststaendig.trim() ||
     !lesson.fourTakt.blitzAbschluss.trim()
   ) {
-    hints.push('Mindestens eine der 4 Takt-Phasen ist noch leer.');
+    problems.push({
+      id: 'missing-4takt',
+      severity: 'warning',
+      message: 'Mindestens eine der 4 Takt-Phasen ist noch leer.',
+      fixAction: 'quick_edit',
+      fixLabel: '4-Takt ergänzen',
+    });
   }
 
   if (!lesson.basisTask.trim() || !lesson.gaTask.trim() || !lesson.eaTask.trim()) {
-    hints.push('Differenzierung (○ Basis / ● GA / ★ EA) noch nicht vollständig ausgefüllt.');
+    problems.push({
+      id: 'missing-diff',
+      severity: 'warning',
+      message: 'Differenzierung (○ Basis / ● GA / ★ EA) noch nicht vollständig ausgefüllt.',
+      fixAction: 'quick_edit',
+      fixLabel: '○ / ● / ★ ausfüllen',
+    });
+  } else if (/\b(festlegen|noch planen)\b/i.test(lesson.eaTask)) {
+    problems.push({
+      id: 'weak-ea',
+      severity: 'warning',
+      message: 'Was tun Kinder, die schneller fertig sind? ★ EA noch konkret festlegen.',
+      fixAction: 'quick_edit',
+      fixLabel: '★ EA festlegen',
+    });
+  }
+
+  if (!lesson.teacherScript?.trim()) {
+    problems.push({
+      id: 'missing-script',
+      severity: 'hint',
+      message: 'Noch nicht notiert, was du den Kindern beim Einstieg & Auftrag genau sagst.',
+      fixAction: 'quick_edit',
+      fixLabel: 'Regie/Ansage notieren',
+    });
   }
 
   if (lesson.materials.length === 0) {
-    hints.push('Kein Material hinterlegt — kurz prüfen, was die SuS brauchen.');
+    problems.push({
+      id: 'missing-materials',
+      severity: 'warning',
+      message: 'Kein Material hinterlegt — kurz prüfen, was du mitnehmen musst & was die SuS brauchen.',
+      fixAction: 'quick_edit',
+      fixLabel: 'Material eintragen',
+    });
   }
 
   const combinedText = [
@@ -113,21 +289,74 @@ export function analyzeLessonFeinplanungHints(
         (!t.subject || t.subject === lesson.subject)
     );
     if (!hasOpenPrint && !hasOpenPrintTask) {
-      hints.push(
-        'Im Text wird Druck/Kopiermaterial erwähnt, aber im Druck-Batch & bei den Pendenzen ist kein offener Druckauftrag dazu vermerkt.'
-      );
+      problems.push({
+        id: 'missing-print-job',
+        severity: 'warning',
+        message:
+          'Im Text wird Druck/Kopiermaterial erwähnt, aber im Druck-Batch & bei den Pendenzen ist kein offener Druckauftrag dazu vermerkt.',
+        fixAction: 'add_print',
+        fixLabel: 'In Druck-Batch legen',
+      });
     }
   }
 
   if (/\b(ipad|ipads|laptop|laptops|audio|beamer|lautsprecher)\b/i.test(combinedText) && lesson.reservations.length === 0) {
-    hints.push('Technik/Geräte (iPad, Audio, Beamer) erwähnt, aber noch keine Reservation eingetragen.');
+    problems.push({
+      id: 'missing-reservation',
+      severity: 'warning',
+      message: 'Technik/Geräte (iPad, Audio, Beamer) erwähnt, aber noch keine Reservation eingetragen.',
+      fixAction: 'add_reservation',
+      fixLabel: 'Reservation merken',
+    });
   }
 
   if (lesson.subject === 'mi' && lesson.halfClass === 'HK_A' && lesson.hkASyncedToHkB === false) {
-    hints.push('M&I Halbklasse A ist noch nicht mit Halbklasse B abgeglichen.');
+    problems.push({
+      id: 'mi-hka-unsynced',
+      severity: 'warning',
+      message: 'M&I Halbklasse A ist noch nicht mit Halbklasse B abgeglichen.',
+      fixAction: 'sync_mi',
+      fixLabel: 'Im Cockpit abgleichen',
+    });
   }
 
-  return hints;
+  if (
+    lesson.subject === 'franzoesisch' &&
+    !lesson.review?.checklist?.subjectSpecificChecked &&
+    !lesson.subjectPrepNote?.trim()
+  ) {
+    problems.push({
+      id: 'franz-pronunciation',
+      severity: 'hint',
+      message: SUBJECT_READINESS_PROMPTS.franzoesisch.checkLabel,
+      fixAction: 'quick_edit',
+      fixLabel: 'Aussprache-Notiz / Check',
+    });
+  }
+
+  if (
+    lesson.weekday === 'Fr' &&
+    !lesson.homeworkAssignment?.trim() &&
+    !lesson.review?.checklist?.homeworkChecked
+  ) {
+    problems.push({
+      id: 'friday-ga-ha',
+      severity: 'hint',
+      message:
+        'Freitags-Gleichschritt: Klären, was bei nicht erfülltem Grundanspruch (● GA) als verbindliche Hausaufgabe bis nächste Woche mitgegeben wird.',
+      fixAction: 'quick_edit',
+      fixLabel: 'GA-Hausaufgabe festlegen',
+    });
+  }
+
+  return problems;
+}
+
+export function analyzeLessonFeinplanungHints(
+  lesson: LessonSlot,
+  state: CockpitState
+): string[] {
+  return analyzeLessonFeinplanungProblems(lesson, state).map((p) => p.message);
 }
 
 export function buildStandardWeekLessons(week: SchoolWeek): LessonSlot[] {
@@ -214,8 +443,13 @@ export function auditGrobplanung(state: CockpitState): GrobplanungAuditReport {
   const nextDay = getNextSchoolDay(activeDate);
 
   const relevantWeeks = state.weeks
-    .filter((w) => w.status === 'current' || w.status === 'upcoming')
-    .sort((a, b) => a.weekNumber - b.weekNumber);
+    .filter(
+      (w) =>
+        w.status === 'current' ||
+        w.status === 'upcoming' ||
+        w.endDate >= activeDate
+    )
+    .sort((a, b) => a.startDate.localeCompare(b.startDate));
 
   const relevantLessons = state.lessons.filter((l) =>
     relevantWeeks.some((w) => w.weekNumber === l.weekNumber)

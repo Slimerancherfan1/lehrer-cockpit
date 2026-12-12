@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { createDemoState } from '../../data/demoState';
 import {
   analyzeLessonFeinplanungHints,
+  analyzeLessonFeinplanungProblems,
   auditGrobplanung,
   buildStandardWeekLessons,
+  getLessonReadinessSummary,
+  syncWeekStatusesForDate,
 } from './planningAudit';
 
 describe('planningAudit', () => {
@@ -59,5 +62,24 @@ describe('planningAudit', () => {
     };
     const hints2 = analyzeLessonFeinplanungHints(noResLesson, state);
     expect(hints2.some((h) => h.includes('Technik/Geräte'))).toBe(true);
+  });
+
+  it('erkennt Platzhalter-Blocker, fehlende Ansage, 6-Punkte-Readiness und synchronisiert Wochenstatus', () => {
+    const state = createDemoState();
+    const kw50 = state.weeks.find((w) => w.weekNumber === 50)!;
+    const generated = buildStandardWeekLessons(kw50);
+    const placeholderLesson = generated[0];
+
+    const summaryBefore = getLessonReadinessSummary(placeholderLesson);
+    expect(summaryBefore.status).toBe('not_started');
+    expect(summaryBefore.totalCount).toBe(6);
+
+    const problems = analyzeLessonFeinplanungProblems(placeholderLesson, state);
+    expect(problems.some((p) => p.severity === 'blocker')).toBe(true);
+
+    const synced = syncWeekStatusesForDate(state.weeks, '2026-12-12');
+    expect(synced.find((w) => w.weekNumber === 49)?.status).toBe('archived');
+    expect(synced.find((w) => w.weekNumber === 50)?.status).toBe('current');
+    expect(synced.find((w) => w.weekNumber === 51)?.status).toBe('upcoming');
   });
 });
